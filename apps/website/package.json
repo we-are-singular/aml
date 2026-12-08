@@ -22,9 +22,9 @@
     "@astrojs/starlight": "^0.42.6",
     "@mdx-js/mdx": "^3.1.1",
     "@tailwindcss/vite": "^4.3.3",
-    "astro": "^7.4.2",
+    "astro": "^7.4.14",
     "tailwindcss": "^4.3.3",
-    "tar": "7.5.22",
+    "tar": "8.1.5",
     "typescript": "^7.0.2",
     "vite": "^8.3.5"
   }
