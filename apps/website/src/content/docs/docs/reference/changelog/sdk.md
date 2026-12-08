@@ -10,6 +10,31 @@ This page tracks `@aml-jsx/sdk`. Entries are newest first. See [GitHub Releases]
 
 <!-- changelog:entries -->
 
+## SDK v0.9.3 — Daytona SDK v2 migration and refreshed provider runtimes
+
+Released 2026-12-08.
+
+This release migrates the Daytona Sandbox provider to `@daytona/sdk` v2, advances the SDK's ACP and tar runtimes, updates Copilot to its 1.0.122 session-sync flag, and refreshes the OpenCode, Modal, and S3 clients. The Sandbox image reaches v0.6.3 with embedded SDK 0.9.2, while the next image package pins Node.js 26.14.0, npm 12.2.3, and newer Agent runtimes.
+
+### Highlights
+
+- **Daytona Sandbox moves to `@daytona/sdk` v2** `daytonaSandbox()` now targets `@daytona/sdk` 2.9.0 and accepts either a root `Daytona` or a `DaytonaV2Client`. The `DaytonaSandboxCreateOptions` type and its `createOptions` option are removed; creation timing, region, resources, environment, and network policy now belong in `create`, which takes Daytona v2 image, build, or snapshot options. `image` accepts a registry reference, registered image name or ID, or an `ImageBuilder`, and `snapshot` is a name or ID string. Commands and file operations use v2's shell-free argv process APIs and absolute filesystem paths, so the guest Workspace is now the absolute `$HOME/workspace` rather than the previous relative `workspace` root. Spawned processes gain real stdin close, separate stdout and stderr, and a 137 exit code when killed. Code using `createOptions`, the old client shape, or the relative guest root must migrate. [Daytona Sandbox](/docs/providers/sandboxes/daytona/) · [Sandbox images](/docs/sandbox-images/)
+- **ACP v2, tar v8, and refreshed provider clients** The SDK now builds against `@agentclientprotocol/sdk` 2.13.0, using its `/unstable` type entrypoint, and `tar` advances to 8.1.5; Workspace archive validation and extraction keep their entry, size, path, and compression-ratio checks. OpenCode advances `@opencode-ai/sdk` to 1.19.6, Modal to 0.12.0, the AWS S3 client to 3.1186.0, and the MCP SDK to 1.32.2. The Copilot provider pins `@github/copilot` 1.0.122 and replaces the removed `--no-remote` and `--no-remote-export` flags with `--sync-session=off`, disabling account-history sync while keeping invocation-private `COPILOT_HOME` behavior and permission bridging unchanged. [Copilot Agent](/docs/providers/agents/copilot/) · [OpenCode Agent](/docs/providers/agents/opencode/) · [Modal Sandbox](/docs/providers/sandboxes/modal/) · [S3 Workspace](/docs/providers/workspaces/s3/) · [Compatibility](/docs/compatibility/)
+- **Sandbox image v0.6.3 and refreshed image package** Sandbox image v0.6.3 embeds SDK 0.9.2, bringing the OpenCode `reasoning_options` types and provider client patches to image-hosted workflows. The repository image package now pins Node.js 26.14.0 and npm 12.2.3, updates bundled runtimes (Claude Agent ACP 0.115.1, Codex ACP 2.13.0 with Codex 0.174.0, Copilot 1.0.122, GLM 1.19.0, OpenCode 1.19.6, Pi 1.8.0 with Pi ACP 0.0.35 and Pi MCP Adapter 7.0.1), and adds audit overrides for `@hono/node-server`, `basic-ftp`, `cross-spawn`, `hono`, `minimatch`, `tar`, and `ws`. These pins are staged for the next image release and are not yet in a published image. [Sandbox changelog](/docs/reference/changelog/sandbox/) · [Sandbox images](/docs/sandbox-images/)
+- **Safer, more flexible Sandbox releases** Releases can skip only the credentialed live Agent smoke tests with `npm run release:sandbox -- --no-smoke`; dependency audits, builds, offline image checks, SBOM and provenance attestations, and signing still run, and the option works with `--recover`. Keyless signing now waits for both duplicated TTY handles to close before releasing the controlling descriptor, so Cosign no longer starts while terminal input is still open. [Sandbox changelog](/docs/reference/changelog/sandbox/)
+
+### Commits
+
+- build(sandbox): update node 26.14.0, npm 12.2.3, bundled agents, and audit overrides (ff8306d)
+- build(provider): update modal, s3, and opencode client dependencies (602f806)
+- feat(sdk): upgrade acp sdk to v2 and tar to v8 (b23fef5)
+- feat(agent-copilot): use --sync-session=off for copilot cli 1.0.122 (62140ff)
+- feat(sandbox-daytona)!: migrate to @daytona/sdk v2 (22aab18)
+- fix(sandbox): close signing terminal handles safely (0ce933b)
+- release(sandbox): v0.6.3 (64e47d1)
+- feat(sandbox): add no-smoke release option (3f831cc)
+- build(sandbox): embed sdk 0.9.2 (a624e87)
+
 ## SDK v0.9.2 — Provider dependency patches and OpenCode reasoning options
 
 Released 2026-11-10.
