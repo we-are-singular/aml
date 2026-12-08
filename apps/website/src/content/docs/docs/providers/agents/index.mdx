@@ -141,7 +141,7 @@ const answer = await runtime.evaluate(
 ```tsx
 import { Agent, AmlRuntime, codexAgent, opencodeAgent } from "@aml-jsx/sdk"
 
-const codex = codexAgent({ model: "gpt-5.6-luna", reasoningEffort: "low" })
+const codex = codexAgent({ model: "gpt-6.2-sol", reasoningEffort: "low" })
 const opencode = opencodeAgent({ model: "opencode-go/deepseek-v4.1-flash" })
 
 const answer = await new AmlRuntime().evaluate(

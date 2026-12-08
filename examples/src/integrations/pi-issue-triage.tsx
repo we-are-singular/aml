@@ -72,7 +72,7 @@ const PiIssueTriageRun: AML.Component = async () => {
     env: { OPENAI_API_KEY: apiKey },
     // vite-node exposes import.meta.url but not import.meta.resolve.
     mcpAdapterPath: createRequire(import.meta.url).resolve("pi-mcp-adapter"),
-    model: process.env.AML_PI_MODEL ?? "openai/gpt-5.6-luna",
+    model: process.env.AML_PI_MODEL ?? "openai/gpt-6.2-sol",
   })
 
   return <IssueTriage issue={issue} provider={provider} />

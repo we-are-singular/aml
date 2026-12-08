@@ -293,14 +293,14 @@ export const agentOptions: readonly AgentOption[] = [
     id: "codex",
     label: "Codex",
     fn: "codexAgent",
-    construction: 'codexAgent({ model: "gpt-5.6-luna", reasoningEffort: "low" })',
+    construction: 'codexAgent({ model: "gpt-6.2-sol", reasoningEffort: "low" })',
     icon: providerVisuals.codex.icon,
   },
   {
     id: "copilot",
     label: "GitHub Copilot",
     fn: "copilotAgent",
-    construction: 'copilotAgent({ model: "gpt-5-mini" })',
+    construction: 'copilotAgent({ model: "mai-code-2" })',
     icon: providerVisuals.copilot.icon,
   },
   {

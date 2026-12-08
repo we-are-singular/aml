@@ -7,7 +7,7 @@ import { DeterministicAgentProvider } from "@aml-jsx/sdk/testing"
 export function createReviewProvider(name: string, directory: string): AgentProvider {
   if (name === "codex") {
     return codexAgent({
-      model: process.env.AML_CODEX_MODEL ?? "gpt-5.6-luna",
+      model: process.env.AML_CODEX_MODEL ?? "gpt-6.2-sol",
       reasoningEffort: "low",
       workingDirectory: directory,
     })

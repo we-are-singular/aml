@@ -84,7 +84,7 @@ The [Copilot image variant](/docs/sandbox-images/#choose-a-variant) includes thi
 
 ## Complete example
 
-This example uses the highest-priority Copilot token variable explicitly, selects `gpt-5-mini`, and runs against an
+This example uses the highest-priority Copilot token variable explicitly, selects Microsoft's `mai-code-2`, and runs against an
 existing local repository. Local Sandbox needs `read-write` access to start the Copilot process and is suitable only for
 trusted development; use a hardened Sandbox when read-only access or hostile-input isolation is required.
 
@@ -96,7 +96,7 @@ if (!token) throw new Error("COPILOT_GITHUB_TOKEN is required")
 
 const provider = copilotAgent({
   env: { COPILOT_GITHUB_TOKEN: token },
-  model: "gpt-5-mini",
+  model: "mai-code-2",
   reasoningEffort: "low",
 })
 
@@ -229,7 +229,7 @@ one `copilotAgent()` factory does not reuse Copilot state between evaluations.
 
 2. **Model unavailable**
 
-   Use `model: "auto"` or a model enabled for the account and organization. `gpt-5-mini` is a useful low-cost smoke model
+   Use `model: "auto"` or a model enabled for the account and organization. `mai-code-2` is a useful fast model
    when available.
 
 3. **Command not found**
