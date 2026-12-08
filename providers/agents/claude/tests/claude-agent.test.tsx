@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
-import { agent, methods, ndJsonStream } from "@agentclientprotocol/sdk"
+import { agent, methods, ndJsonStream } from "@agentclientprotocol/sdk/unstable"
 import {
   Agent,
   AmlRuntime,

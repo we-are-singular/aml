@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
-import { agent, methods, ndJsonStream, type SessionConfigOption } from "@agentclientprotocol/sdk"
+import { agent, methods, ndJsonStream, type SessionConfigOption } from "@agentclientprotocol/sdk/unstable"
 import { Agent, AmlRuntime, defineMcpServer, Mcp, Sandbox, type SandboxProcess } from "@aml-jsx/sdk"
 import { DeterministicSandboxProvider } from "@aml-jsx/sdk/testing"
 import { describe, expect, it, vi } from "vitest"

@@ -6,7 +6,7 @@ import {
   type ActiveSessionMessage,
   type PromptResponse,
   type SessionUpdate,
-} from "@agentclientprotocol/sdk"
+} from "@agentclientprotocol/sdk/unstable"
 import { z } from "zod"
 import { describe, expect, it } from "vitest"
 

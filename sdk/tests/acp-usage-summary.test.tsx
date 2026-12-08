@@ -1,4 +1,4 @@
-import { agent, methods, ndJsonStream, type PromptResponse } from "@agentclientprotocol/sdk"
+import { agent, methods, ndJsonStream, type PromptResponse } from "@agentclientprotocol/sdk/unstable"
 import { describe, expect, it } from "vitest"
 import { z } from "zod"
 

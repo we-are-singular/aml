@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises
 import os from "node:os"
 import path from "node:path"
 
-import type { McpServer } from "@agentclientprotocol/sdk"
+import type { McpServer } from "@agentclientprotocol/sdk/unstable"
 
 import type { AmlTraceIdentity } from "../../core/trace-identity.js"
 import type { AgentMcpServer } from "../mcp/aml-mcp-server.js"

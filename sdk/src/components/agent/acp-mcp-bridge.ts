@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { createServer, type Server as HttpServer } from "node:http"
 
-import type { McpServer as AcpMcpServer } from "@agentclientprotocol/sdk"
+import type { McpServer as AcpMcpServer } from "@agentclientprotocol/sdk/unstable"
 import { Server as McpServer } from "@modelcontextprotocol/sdk/server/index.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"

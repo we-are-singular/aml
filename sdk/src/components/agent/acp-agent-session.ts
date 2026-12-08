@@ -10,7 +10,7 @@ import {
   type RequestPermissionResponse,
   type SessionConfigOption,
   type StopReason,
-} from "@agentclientprotocol/sdk"
+} from "@agentclientprotocol/sdk/unstable"
 
 import { AcpAgentError, type AcpAgentAttempt } from "./acp-agent-error.js"
 import type { AgentExecutionContext } from "./agent-execution-context.js"

@@ -1,4 +1,4 @@
-import type { StopReason } from "@agentclientprotocol/sdk"
+import type { StopReason } from "@agentclientprotocol/sdk/unstable"
 
 /** Output observed during one ACP prompt, including an incomplete failed prompt. */
 export interface AcpAgentAttempt {

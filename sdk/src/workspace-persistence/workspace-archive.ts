@@ -53,8 +53,6 @@ export async function extractWorkspaceArchive(
         }
       } catch (error) {
         validationError ??= error instanceof Error ? error : new Error("Workspace archive validation failed")
-      } finally {
-        entry.resume()
       }
     },
     strict: true,

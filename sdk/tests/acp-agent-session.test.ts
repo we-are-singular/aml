@@ -1,4 +1,4 @@
-import { agent, methods, ndJsonStream, RequestError, type StopReason } from "@agentclientprotocol/sdk"
+import { agent, methods, ndJsonStream, RequestError, type StopReason } from "@agentclientprotocol/sdk/unstable"
 import { describe, expect, it } from "vitest"
 
 import { openAcpSession, type AcpStructuredOutputController } from "../src/components/agent/acp-agent-session.js"
