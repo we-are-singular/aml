@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
-import { agent, methods, ndJsonStream } from "@agentclientprotocol/sdk"
+import { agent, methods, ndJsonStream } from "@agentclientprotocol/sdk/unstable"
 import { Agent, AmlRuntime, defineTool, evaluate, Sandbox, Tool, type SandboxProcess } from "@aml-jsx/sdk"
 import { DeterministicSandboxProvider } from "@aml-jsx/sdk/testing"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -57,8 +57,7 @@ describe("copilotAgent()", () => {
         "--auth-token-env=GH_TOKEN",
         "--no-auto-login",
         "--no-color",
-        "--no-remote",
-        "--no-remote-export",
+        "--sync-session=off",
         "--model=gpt-5-mini",
         "--reasoning-effort=low",
       ],
