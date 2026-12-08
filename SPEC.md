@@ -1588,25 +1588,25 @@ Local execution is explicitly non-isolating. A child process can access anything
 const daytona = daytonaSandbox({
   config: {
     apiKey: process.env.DAYTONA_API_KEY,
-    target: "us",
   },
-  createOptions: {
-    timeout: 90,
+  create: {
+    region: "us",
+    waitSeconds: 90,
   },
   setup: "agent --version",
   snapshot: "aml-agents",
 })
 ```
 
-`config` is Daytona's `DaytonaConfig`. The mutually exclusive root `image` and `snapshot` options select the environment consistently with other Sandbox factories; omitting both selects `wearesingular/aml-agent-sandbox:latest`. `create` retains Daytona's remaining image- or snapshot-specific creation parameters, and `createOptions` preserves its creation timeout and image-build log callback. Applications may inject an already configured Daytona client instead of `config`, but not both. AML reconstructs Daytona's native request at the adapter boundary rather than translating these values into generic Sandbox configuration.
+`config` is Daytona's `DaytonaConfig`. The mutually exclusive root `image` and `snapshot` options select the environment consistently with other Sandbox factories; omitting both selects `wearesingular/aml-agent-sandbox:latest`. `create` retains Daytona v2's remaining image-, build-, or snapshot-specific creation options (including timeouts, regions, resources, and network policy). Applications may inject an already configured Daytona root or v2 client instead of `config`, but not both. AML reconstructs Daytona's native request at the adapter boundary rather than translating these values into generic Sandbox configuration.
 
 For each acquisition the provider:
 
 1. resolves the active Workspace and selected root locally
-2. creates a disposable Daytona Sandbox
-3. uploads a complete archive and extracts it into `workspace` under Daytona's writable default working directory
+2. creates a disposable Daytona v2 Sandbox
+3. uploads a complete archive and extracts it into an absolute `workspace` directory under the Sandbox user's writable home
 4. runs optional trusted `setup`
-5. maps literal runtime commands to Daytona process execution with the effective relative guest cwd
+5. maps literal runtime commands to Daytona v2 process execution with the effective absolute guest cwd
 6. on read-write release, downloads a complete archive and mirrors additions, modifications, and deletions into the local materialization
 7. deletes the Daytona Sandbox even when setup, execution, or reconciliation fails
 

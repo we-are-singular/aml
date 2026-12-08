@@ -5,14 +5,16 @@ import os from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
 
+import { Daytona, DaytonaNotFoundError, type DaytonaConfig, type DaytonaV2Client } from "@daytona/sdk"
 import {
-  Daytona,
-  DaytonaNotFoundError,
-  type CreateSandboxFromImageParams,
-  type CreateSandboxFromSnapshotParams,
-  type DaytonaConfig,
+  ImageBuilder,
+  type CreateFromBuildOptions,
+  type CreateSandboxFromSnapshotOptions,
+  type CreateSandboxOptions,
+  type ProcessHandle,
   type Sandbox as DaytonaSdkSandbox,
-} from "@daytona/sdk"
+  type WaitResult,
+} from "@daytona/sdk/v2"
 import {
   AbstractSandboxProvider,
   defineSandboxProvider,
@@ -28,38 +30,16 @@ import {
 
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 const DEFAULT_IMAGE = "wearesingular/aml-agent-sandbox:latest"
-// Daytona commands start in the Sandbox user's writable home. A relative root
-// avoids assuming that the selected snapshot grants access to filesystem `/`.
-const GUEST_ROOT = "workspace"
 const execFileAsync = promisify(execFile)
-
-/** Daytona SDK controls applied while creating the remote Sandbox. */
-export interface DaytonaSandboxCreateOptions {
-  /**
-   * Receives provider-native image snapshot creation log chunks.
-   *
-   * Omitted by default and used only for image-based creation; snapshot-based
-   * creation does not expose this callback in the Daytona SDK.
-   */
-  readonly onSnapshotCreateLogs?: (chunk: string) => void
-
-  /**
-   * Daytona creation timeout in seconds.
-   *
-   * Omit for the Daytona SDK default of 60 seconds. The provider-native value
-   * `0` disables that timeout.
-   */
-  readonly timeout?: number
-}
 
 /** Options shared by image- and snapshot-backed Daytona Sandboxes. */
 interface DaytonaSandboxSharedOptions {
   /**
-   * Preconstructed Daytona client to use for every acquisition.
+   * Preconstructed Daytona root or v2 client to use for every acquisition.
    *
    * Omitted by default and mutually exclusive with `config`.
    */
-  readonly client?: Daytona
+  readonly client?: Daytona | DaytonaV2Client
 
   /**
    * Daytona SDK configuration used to construct a client lazily.
@@ -67,9 +47,6 @@ interface DaytonaSandboxSharedOptions {
    * Omitted by default and mutually exclusive with `client`.
    */
   readonly config?: DaytonaConfig
-
-  /** Provider-native creation timeout and image snapshot log callback. */
-  readonly createOptions?: DaytonaSandboxCreateOptions
 
   /**
    * Maximum combined command output and Workspace transfer budget.
@@ -93,48 +70,65 @@ interface DaytonaSandboxSharedOptions {
 }
 
 /**
- * Provider-native Daytona configuration plus AML lifecycle conveniences.
+ * Provider-native Daytona v2 configuration plus AML lifecycle conveniences.
  *
  * The environment identity is selected at the factory root. `create` retains
- * Daytona's remaining image- or snapshot-specific creation parameters.
+ * Daytona v2's remaining image-, build-, or snapshot-specific creation options.
  */
 export type DaytonaSandboxOptions = DaytonaSandboxSharedOptions &
   (
     | {
         /**
-         * Additional Daytona image-creation fields.
+         * Additional Daytona v2 image- or build-creation options.
          *
-         * `image` must remain at the factory root and cannot appear here.
+         * `image` and `snapshot` remain root options and cannot appear here.
          */
-        readonly create?: Omit<CreateSandboxFromImageParams, "image">
+        readonly create?: CreateFromBuildOptions
 
-        /** Image or declarative Daytona image used to create the environment. */
-        readonly image: CreateSandboxFromImageParams["image"]
+        /**
+         * Registry image reference, registered Daytona image name or ID, or
+         * declarative Daytona `ImageBuilder` used to create the environment.
+         */
+        readonly image: string | ImageBuilder
 
         /** Snapshot creation is unavailable when an explicit image is selected. */
         readonly snapshot?: never
       }
     | {
         /**
-         * Additional Daytona snapshot-creation fields.
+         * Additional Daytona v2 snapshot-creation options.
          *
-         * `snapshot` must remain at the factory root and cannot appear here.
+         * `image` and `snapshot` remain root options and cannot appear here.
          */
-        readonly create?: Omit<CreateSandboxFromSnapshotParams, "snapshot">
+        readonly create?: CreateSandboxFromSnapshotOptions
 
         /** Image selection is unavailable on the snapshot branch. */
         readonly image?: never
 
-        /** Existing Daytona snapshot used for the environment. */
-        readonly snapshot?: CreateSandboxFromSnapshotParams["snapshot"]
+        /** Existing Daytona snapshot name or ID used for the environment. */
+        readonly snapshot: string
+      }
+    | {
+        /**
+         * Additional Daytona v2 creation options applied to AML's default image.
+         *
+         * `image` and `snapshot` remain root options and cannot appear here.
+         */
+        readonly create?: CreateFromBuildOptions
+
+        /** Omitted to use `wearesingular/aml-agent-sandbox:latest`. */
+        readonly image?: undefined
+
+        /** Omitted to use `wearesingular/aml-agent-sandbox:latest`. */
+        readonly snapshot?: undefined
       }
   )
 
 interface ParsedDaytonaSandboxOptions extends DaytonaSandboxSharedOptions {
-  readonly create?: Omit<CreateSandboxFromImageParams, "image"> | Omit<CreateSandboxFromSnapshotParams, "snapshot">
-  readonly image?: CreateSandboxFromImageParams["image"]
+  readonly create?: CreateFromBuildOptions | CreateSandboxFromSnapshotOptions
+  readonly image?: string | ImageBuilder
   readonly maxOutputBytes: number
-  readonly snapshot?: CreateSandboxFromSnapshotParams["snapshot"]
+  readonly snapshot?: string
 }
 
 /** Provider-specific handle exposed through a Daytona Sandbox lease. */
@@ -142,27 +136,29 @@ export interface DaytonaSandboxHandle {
   /** Stable provider-handle discriminant. */
   readonly kind: "daytona"
 
-  /** Live Daytona SDK Sandbox object for provider-native inspection or APIs. */
+  /** Live Daytona v2 SDK Sandbox object for provider-native inspection or APIs. */
   readonly sandbox: DaytonaSdkSandbox
 }
 
 interface DaytonaSandboxResource {
-  readonly client: Daytona
+  readonly client: DaytonaV2Client
+  readonly guestRoot: string
   released: boolean
   readonly sandbox: DaytonaSdkSandbox
   readonly source: string
 }
 
 /**
- * Creates disposable Daytona environments and transfers one Workspace into
- * `workspace` under Daytona's default working directory for each acquisition.
+ * Creates disposable Daytona v2 environments and transfers one Workspace into
+ * an absolute `workspace` directory under the Sandbox user's writable home for
+ * each acquisition.
  *
  * Omitting both `image` and `snapshot` selects
  * `wearesingular/aml-agent-sandbox:latest`. Writable release reconciles the
  * remote Workspace back to its local materialization before destroying the
  * environment; read-only release skips reconciliation.
  *
- * @param options Environment identity, Daytona client configuration, and lifecycle controls.
+ * @param options Environment identity, Daytona v2 client configuration, and lifecycle controls.
  */
 export function daytonaSandbox(options: DaytonaSandboxOptions = {}): Readonly<SandboxProvider<DaytonaSandboxHandle>> {
   return defineSandboxProvider(new DaytonaSandboxProvider(parseOptions(options)))
@@ -172,13 +168,13 @@ class DaytonaSandboxProvider
   extends AbstractSandboxProvider<"daytona", DaytonaSandboxHandle, DaytonaSandboxResource>
   implements SandboxProvider<DaytonaSandboxHandle>
 {
-  #client: Daytona | undefined
+  #client: DaytonaV2Client | undefined
   readonly #options: Readonly<ParsedDaytonaSandboxOptions>
 
   constructor(options: Readonly<ParsedDaytonaSandboxOptions>) {
     super("daytona")
     this.#options = options
-    this.#client = options.client
+    this.#client = options.client === undefined ? undefined : resolveDaytonaV2Client(options.client)
   }
 
   protected async provision(
@@ -187,16 +183,17 @@ class DaytonaSandboxProvider
     const client = this.#getClient()
     const source = await resolveSource(request, this.#options.workspace)
     const sandbox = await this.#createSandbox(client, request.signal)
-    const resource: DaytonaSandboxResource = {
-      client,
-      released: false,
-      sandbox,
-      source,
-    }
 
     try {
-      await hydrateWorkspace(sandbox, source, this.#options.maxOutputBytes, request.signal)
+      const guestRoot = await hydrateWorkspace(sandbox, source, this.#options.maxOutputBytes, request.signal)
       request.signal.throwIfAborted()
+      const resource: DaytonaSandboxResource = {
+        client,
+        guestRoot,
+        released: false,
+        sandbox,
+        source,
+      }
       return Object.freeze({
         handle: Object.freeze({
           kind: "daytona" as const,
@@ -207,7 +204,7 @@ class DaytonaSandboxProvider
       })
     } catch (cause) {
       try {
-        await this.#destroy(resource)
+        await client.delete(sandbox)
       } catch (cleanupError) {
         throw new AggregateError([cause, cleanupError], "Daytona Sandbox acquisition and cleanup failed")
       }
@@ -223,6 +220,7 @@ class DaytonaSandboxProvider
     return createRuntime(
       request,
       provisioned.resource.sandbox,
+      provisioned.resource.guestRoot,
       async () => await this.#destroy(provisioned.resource),
       this.#options.maxOutputBytes
     )
@@ -243,7 +241,8 @@ class DaytonaSandboxProvider
     })
 
     if (setup.exitCode !== 0) {
-      throw new Error(`Daytona Sandbox setup failed with exit code ${setup.exitCode}: ${setup.stdout.trim()}`)
+      const detail = (setup.stderr.trim() || setup.stdout.trim()).trim()
+      throw new Error(`Daytona Sandbox setup failed with exit code ${setup.exitCode}: ${detail}`)
     }
   }
 
@@ -267,7 +266,7 @@ class DaytonaSandboxProvider
 
     if (request.access === "read-write") {
       try {
-        await reconcileWorkspace(resource.sandbox, resource.source, this.#options.maxOutputBytes)
+        await reconcileWorkspace(resource.sandbox, resource.guestRoot, resource.source, this.#options.maxOutputBytes)
       } catch (cause) {
         reconciliationError = cause
       }
@@ -291,19 +290,25 @@ class DaytonaSandboxProvider
     }
   }
 
-  #getClient(): Daytona {
-    this.#client ??= new Daytona(this.#options.config)
+  #getClient(): DaytonaV2Client {
+    this.#client ??= new Daytona(this.#options.config).v2
     return this.#client
   }
 
-  async #createSandbox(client: Daytona, signal: AbortSignal): Promise<DaytonaSdkSandbox> {
+  async #createSandbox(client: DaytonaV2Client, signal: AbortSignal): Promise<DaytonaSdkSandbox> {
     const creation = createDaytonaSandbox(client, this.#options)
 
     try {
-      return await abortable(creation, signal)
+      const sandbox = await abortable(creation, signal)
+      // Daytona v2 create*() may return a handle before the sandbox finishes
+      // starting when waitSeconds is 0 or its server hold window expires.
+      if (sandbox.state !== "started") {
+        await abortable(sandbox.wait(), signal)
+      }
+      return sandbox
     } catch (cause) {
-      // Creation itself cannot currently accept an AbortSignal. If it finishes
-      // after cancellation, reclaim the otherwise leaked remote Sandbox.
+      // Creation itself does not accept an AbortSignal. If it finishes after
+      // cancellation or a failed wait, reclaim the otherwise leaked Sandbox.
       void creation.then(
         async sandbox => await client.delete(sandbox),
         () => undefined
@@ -322,15 +327,20 @@ class DaytonaSandboxProvider
   }
 }
 
+function resolveDaytonaV2Client(client: Daytona | DaytonaV2Client): DaytonaV2Client {
+  return "v2" in client ? client.v2 : client
+}
+
 function createRuntime(
   request: SandboxAcquireRequest,
   sandbox: DaytonaSdkSandbox,
+  guestRoot: string,
   destroy: () => Promise<void>,
   maxOutputBytes: number
 ): Readonly<SandboxRuntime> {
   const getFileDetails = async (remotePath: string, signal: AbortSignal) => {
     try {
-      return await abortable(sandbox.fs.getFileDetails(remotePath), signal)
+      return await abortable(sandbox.fs.stat(remotePath), signal)
     } catch (cause) {
       signal.throwIfAborted()
 
@@ -361,7 +371,7 @@ function createRuntime(
     }
 
     await prepareDirectory(parent, signal)
-    await abortable(sandbox.fs.createFolder(directory, "755"), signal)
+    await abortable(sandbox.fs.mkdir(directory, { mode: "0755" }), signal)
   }
 
   const replaceFile = async (destination: string, content: Uint8Array, signal: AbortSignal): Promise<void> => {
@@ -374,14 +384,7 @@ function createRuntime(
       throw new TypeError("Daytona Sandbox file destination must be a regular file")
     }
 
-    const temporary = path.posix.join(parent, `.aml-file-${randomUUID()}.tmp`)
-
-    try {
-      await abortable(sandbox.fs.uploadFile(Buffer.from(content), temporary), signal)
-      await abortable(sandbox.fs.moveFiles(temporary, destination), signal)
-    } finally {
-      await sandbox.fs.deleteFile(temporary).catch(() => undefined)
-    }
+    await abortable(sandbox.fs.writeBytes(destination, content, { atomic: true }), signal)
   }
 
   const runtime: SandboxRuntime = {
@@ -394,7 +397,7 @@ function createRuntime(
       let releasePromise: Promise<void> | undefined
 
       return Object.freeze({
-        release: () => (releasePromise ??= sandbox.fs.deleteFile(stagingRoot, true)),
+        release: () => (releasePromise ??= sandbox.fs.remove(stagingRoot, { recursive: true })),
         root: stagingRoot,
         writeFile: async (filePath: string, content: Uint8Array, writeOptions: Readonly<SandboxFileOptions> = {}) => {
           await replaceFile(path.posix.join(stagingRoot, filePath), content, writeOptions.signal ?? signal)
@@ -410,13 +413,16 @@ function createRuntime(
       }
 
       const captured = SandboxCommand.from(request, command, args, options)
-      const cwd = guestPath(request.root, captured.cwd)
+      const cwd = guestPath(guestRoot, request.root, captured.cwd)
       const timeout = timeoutSeconds(captured.timeoutMs)
-      const execution = sandbox.process.executeCommand(
-        shellCommand(captured.command, captured.args),
-        cwd,
-        Object.keys(captured.env).length === 0 ? undefined : { ...captured.env },
-        timeout
+      const execution = sandbox.process.run(
+        { argv: [captured.command, ...captured.args] },
+        {
+          cwd,
+          ...(Object.keys(captured.env).length === 0 ? {} : { env: { ...captured.env } }),
+          ...(timeout === undefined ? {} : { executionTimeoutSeconds: timeout }),
+          signal: captured.signal,
+        }
       )
 
       let result
@@ -424,8 +430,8 @@ function createRuntime(
       try {
         result = await abortable(execution, captured.signal)
       } catch (cause) {
-        // Daytona's command API does not expose per-command cancellation. Tear
-        // down the disposable environment so work cannot continue remotely.
+        // Aborting `process.run()` cancels the client call while leaving the
+        // remote process running. Tear down the disposable Sandbox to contain it.
         try {
           await destroy()
         } catch (cleanupError) {
@@ -435,7 +441,7 @@ function createRuntime(
         throw cause
       }
 
-      if (Buffer.byteLength(result.result) > maxOutputBytes) {
+      if (Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) > maxOutputBytes) {
         const cause = new RangeError(`Daytona Sandbox command output exceeded ${maxOutputBytes} bytes`)
 
         try {
@@ -448,21 +454,21 @@ function createRuntime(
       }
 
       return Object.freeze({
-        exitCode: result.exitCode,
-        stderr: "",
-        stdout: result.result,
+        exitCode: resolveExitCode(result, false),
+        stderr: result.stderr,
+        stdout: result.stdout,
       })
     },
     async readFile(filePath, options = {}) {
       const signal = options.signal ?? request.signal
-      const remotePath = guestPath(request.root, filePath)
-      const info = await abortable(sandbox.fs.getFileDetails(remotePath), signal)
+      const remotePath = guestPath(guestRoot, request.root, filePath)
+      const info = await abortable(sandbox.fs.stat(remotePath), signal)
 
       if (info.isDir || !isDaytonaRegularFile(info.mode)) {
         throw new TypeError("Daytona Sandbox file path must identify a regular file")
       }
 
-      return Uint8Array.from(await abortable(sandbox.fs.downloadFile(remotePath), signal))
+      return Uint8Array.from(await abortable(sandbox.fs.readBytes(remotePath), signal))
     },
     root: request.root,
     async spawn(command, args = [], options = {}) {
@@ -473,39 +479,26 @@ function createRuntime(
       }
 
       const captured = SandboxCommand.from(request, command, args, options)
-      const sessionId = `aml-${randomUUID()}`
-      await abortable(sandbox.process.createSession(sessionId), captured.signal)
-      const remoteCommand = [
-        `cd ${quoteShell(guestPath(request.root, captured.cwd))}`,
-        ...Object.entries(captured.env).map(([key, value]) => `export ${key}=${quoteShell(value)}`),
-        `exec ${shellCommand(captured.command, captured.args)}`,
-      ].join(" && ")
+      const timeout = timeoutSeconds(captured.timeoutMs)
+      const handle = await abortable(
+        sandbox.process.start(
+          { argv: [captured.command, ...captured.args] },
+          {
+            cwd: guestPath(guestRoot, request.root, captured.cwd),
+            ...(Object.keys(captured.env).length === 0 ? {} : { env: { ...captured.env } }),
+            ...(timeout === undefined ? {} : { executionTimeoutSeconds: timeout }),
+            keepLogs: "on_exit_ttl",
+            stdin: "open",
+          }
+        ),
+        captured.signal
+      )
 
-      try {
-        const started = await abortable(
-          sandbox.process.executeSessionCommand(
-            sessionId,
-            { command: remoteCommand, runAsync: true, suppressInputEcho: true },
-            timeoutSeconds(captured.timeoutMs)
-          ),
-          captured.signal
-        )
-        return new DaytonaSandboxProcess(
-          sandbox,
-          sessionId,
-          started.cmdId,
-          captured.signal,
-          captured.timeoutMs,
-          maxOutputBytes
-        )
-      } catch (error) {
-        await sandbox.process.deleteSession(sessionId).catch(() => undefined)
-        throw error
-      }
+      return new DaytonaSandboxProcess(handle, captured.signal, captured.timeoutMs, maxOutputBytes)
     },
     async stat(filePath, options = {}) {
       const signal = options.signal ?? request.signal
-      const info = await abortable(sandbox.fs.getFileDetails(guestPath(request.root, filePath)), signal)
+      const info = await abortable(sandbox.fs.stat(guestPath(guestRoot, request.root, filePath)), signal)
 
       if (isDaytonaSymlink(info.mode)) {
         throw new TypeError("Daytona Sandbox file path must not identify a symbolic link")
@@ -529,7 +522,7 @@ function createRuntime(
         throw new Error("Daytona Sandbox filesystem is read-only")
       }
 
-      await replaceFile(guestPath(request.root, filePath), content, options.signal ?? request.signal)
+      await replaceFile(guestPath(guestRoot, request.root, filePath), content, options.signal ?? request.signal)
     },
   }
 
@@ -545,42 +538,31 @@ function isDaytonaRegularFile(mode: string): boolean {
 }
 
 class DaytonaSandboxProcess implements SandboxProcess {
-  readonly #commandId: string
   readonly #completion: Promise<Readonly<SandboxProcessExit>>
   #finished = false
+  readonly #handle: ProcessHandle
   #killPromise: Promise<void> | undefined
   #killed = false
-  readonly #sandbox: DaytonaSdkSandbox
-  readonly #sessionId: string
   readonly id: string
   readonly stdin: WritableStream<Uint8Array>
   readonly stderr: ReadableStream<Uint8Array>
   readonly stdout: ReadableStream<Uint8Array>
 
-  constructor(
-    sandbox: DaytonaSdkSandbox,
-    sessionId: string,
-    commandId: string,
-    signal: AbortSignal,
-    timeoutMs: number | undefined,
-    maxOutputBytes: number
-  ) {
-    this.#sandbox = sandbox
-    this.#sessionId = sessionId
-    this.#commandId = commandId
-    this.id = `daytona:${sessionId}:${commandId}`
+  constructor(handle: ProcessHandle, signal: AbortSignal, timeoutMs: number | undefined, maxOutputBytes: number) {
+    this.#handle = handle
+    this.id = `daytona:${handle.sandboxId}:${handle.id}`
     this.stdin = new WritableStream({
       abort: async () => await this.kill(),
-      // Daytona accepts text input but does not expose a true stdin half-close.
-      // Closing the Web stream still prevents every later AML write.
-      close: () => undefined,
+      close: async () => {
+        if (!this.#finished) {
+          await this.#handle.closeStdin().catch(error => {
+            if (!this.#finished && !isMissingOrTerminalDaytonaProcess(error)) throw error
+          })
+        }
+      },
       write: async data => {
         if (this.#finished) throw new Error("Daytona Sandbox process input is closed")
-        await this.#sandbox.process.sendSessionCommandInput(
-          this.#sessionId,
-          this.#commandId,
-          new TextDecoder().decode(data)
-        )
+        await this.#handle.writeStdin(new Uint8Array(data))
       },
     })
 
@@ -600,15 +582,14 @@ class DaytonaSandboxProcess implements SandboxProcess {
       },
       start: controller => (stderrController = controller),
     })
-    const encoder = new TextEncoder()
+
     let bufferedBytes = 0
     const enqueue = (
       controller: ReadableStreamDefaultController<Uint8Array>,
       open: () => boolean,
-      chunk: string
+      bytes: Uint8Array
     ): void => {
       if (!open()) return
-      const bytes = encoder.encode(chunk)
       bufferedBytes += bytes.byteLength
       if (bufferedBytes > maxOutputBytes) {
         const error = new RangeError(`Daytona Sandbox process output exceeded ${maxOutputBytes} bytes`)
@@ -638,38 +619,38 @@ class DaytonaSandboxProcess implements SandboxProcess {
       }
     }
 
-    // Daytona retains session logs, while these controllers queue chunks from
-    // the moment the command id becomes available until a consumer reads them.
-    this.#completion = sandbox.process
-      .getSessionCommandLogs(
-        sessionId,
-        commandId,
-        chunk => enqueue(stdoutController, () => stdoutOpen, chunk),
-        chunk => enqueue(stderrController, () => stderrOpen, chunk)
-      )
-      .then(async () => {
-        finishStreams()
-        const command = await sandbox.process.getSessionCommand(sessionId, commandId)
-        if (command.exitCode === undefined) {
-          throw new Error("Daytona Sandbox process completed without an exit code")
+    this.#completion = (async () => {
+      let stateResult: WaitResult | undefined
+
+      try {
+        for await (const event of handle.streamLogs({ encoding: "base64" })) {
+          if (event.type === "log") {
+            const bytes = Uint8Array.from(Buffer.from(event.frame.data, "base64"))
+            if (event.frame.channel === "stderr") {
+              enqueue(stderrController, () => stderrOpen, bytes)
+            } else if (event.frame.channel === "stdout") {
+              enqueue(stdoutController, () => stdoutOpen, bytes)
+            }
+          } else if (event.type === "state") {
+            stateResult = event.result
+          }
         }
-        return Object.freeze({ exitCode: command.exitCode })
-      })
-      .catch(error => {
-        // Deleting an owned session is Daytona's process-tree kill. Its log or
-        // status request can then race the deletion and report a missing
-        // session; preserve that intentional termination as a stable result.
-        if (this.#killed && isMissingDaytonaProcess(error)) {
+
+        finishStreams()
+        const finalResult = stateResult ?? (await handle.wait())
+        return Object.freeze({ exitCode: resolveExitCode(finalResult, this.#killed) })
+      } catch (error) {
+        if (this.#killed && isMissingOrTerminalDaytonaProcess(error)) {
           finishStreams()
           return Object.freeze({ exitCode: 137 })
         }
 
         finishStreams(error)
         throw error
-      })
-      .finally(() => {
+      } finally {
         this.#finished = true
-      })
+      }
+    })()
     void this.#completion.catch(() => undefined)
 
     signal.addEventListener("abort", () => void this.kill(), { once: true })
@@ -681,11 +662,9 @@ class DaytonaSandboxProcess implements SandboxProcess {
 
   async kill(): Promise<void> {
     if (this.#finished) return
-    // Each AML spawn owns one Daytona session, so deleting it cannot terminate
-    // a process from another evaluation lane.
     this.#killed = true
-    this.#killPromise ??= this.#sandbox.process.deleteSession(this.#sessionId).catch(error => {
-      if (!this.#finished && !isMissingDaytonaProcess(error)) throw error
+    this.#killPromise ??= this.#handle.kill({ signal: "KILL" }).catch(error => {
+      if (!this.#finished && !isMissingOrTerminalDaytonaProcess(error)) throw error
     })
     await this.#killPromise
   }
@@ -695,40 +674,70 @@ class DaytonaSandboxProcess implements SandboxProcess {
   }
 }
 
-function isMissingDaytonaProcess(error: unknown): boolean {
+function resolveExitCode(result: WaitResult, killed: boolean): number {
+  if (result.exitCode !== undefined) {
+    return result.exitCode
+  }
+
+  if (killed || result.reason === "signaled") {
+    return 137
+  }
+
+  throw new Error(`Daytona Sandbox process completed without an exit code (${result.reason})`)
+}
+
+function isMissingOrTerminalDaytonaProcess(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false
   const code = Reflect.get(error, "code")
   const statusCode = Reflect.get(error, "statusCode")
-  return code === "PROCESS_NOT_FOUND" || statusCode === 404
+  return code === "PROCESS_NOT_FOUND" || code === "PROCESS_TERMINAL" || statusCode === 404
 }
 
 /**
  * Uploads an exact archive because file transfer is a provider lifecycle
- * concern, not part of the Agent-facing SandboxRuntime.
+ * concern, not part of the Agent-facing SandboxRuntime. Resolves and returns
+ * the absolute remote Workspace root required by Daytona v2's filesystem API.
  */
 async function hydrateWorkspace(
   sandbox: DaytonaSdkSandbox,
   source: string,
   maxOutputBytes: number,
   signal: AbortSignal
-): Promise<void> {
+): Promise<string> {
   const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "aml-daytona-upload-"))
   const archive = path.join(temporaryDirectory, "workspace.tar")
   const remoteArchive = `/tmp/aml-workspace-${randomUUID()}.tar`
 
   try {
     await runLocal("tar", ["-C", source, "-cf", archive, "."], maxOutputBytes)
-    await sandbox.fs.uploadFileStream(archive, remoteArchive, { signal })
+    await sandbox.fs.uploadFile(archive, remoteArchive, { signal })
     const result = await abortable(
-      sandbox.process.executeCommand(
-        `rm -rf -- ${quoteShell(GUEST_ROOT)} && mkdir -p -- ${quoteShell(GUEST_ROOT)} && tar -xf ${quoteShell(remoteArchive)} -C ${quoteShell(GUEST_ROOT)} && rm -f -- ${quoteShell(remoteArchive)}`
+      sandbox.process.run(
+        {
+          argv: [
+            "sh",
+            "-lc",
+            'root="${HOME:-/tmp}/workspace"; rm -rf -- "$root" && mkdir -p -- "$root" && tar -xf "$1" -C "$root" && rm -f -- "$1" && cd "$root" && pwd',
+            "aml-hydrate",
+            remoteArchive,
+          ],
+        },
+        { signal }
       ),
       signal
     )
 
     if (result.exitCode !== 0) {
-      throw new Error(`Daytona Sandbox Workspace hydration failed: ${result.result.trim()}`)
+      const detail = (result.stderr.trim() || result.stdout.trim()).trim()
+      throw new Error(`Daytona Sandbox Workspace hydration failed: ${detail}`)
     }
+
+    const guestRoot = path.posix.normalize(result.stdout.trim())
+    if (!path.posix.isAbsolute(guestRoot)) {
+      throw new Error(`Daytona Sandbox Workspace hydration returned non-absolute root "${guestRoot}"`)
+    }
+
+    return guestRoot
   } finally {
     await rm(temporaryDirectory, { force: true, recursive: true })
   }
@@ -740,6 +749,7 @@ async function hydrateWorkspace(
  */
 async function reconcileWorkspace(
   sandbox: DaytonaSdkSandbox,
+  guestRoot: string,
   destination: string,
   maxOutputBytes: number
 ): Promise<void> {
@@ -749,16 +759,17 @@ async function reconcileWorkspace(
   const remoteArchive = `/tmp/aml-workspace-${randomUUID()}.tar`
 
   try {
-    const result = await sandbox.process.executeCommand(
-      `tar -C ${quoteShell(GUEST_ROOT)} -cf ${quoteShell(remoteArchive)} .`
-    )
+    const result = await sandbox.process.run({
+      argv: ["tar", "-C", guestRoot, "-cf", remoteArchive, "."],
+    })
 
     if (result.exitCode !== 0) {
-      throw new Error(`Daytona Sandbox Workspace reconciliation failed: ${result.result.trim()}`)
+      const detail = (result.stderr.trim() || result.stdout.trim()).trim()
+      throw new Error(`Daytona Sandbox Workspace reconciliation failed: ${detail}`)
     }
 
     await sandbox.fs.downloadFile(remoteArchive, archive)
-    await sandbox.fs.deleteFile(remoteArchive)
+    await sandbox.fs.remove(remoteArchive)
     await mkdir(extracted, { recursive: true })
     await runLocal("tar", ["-C", extracted, "-xf", archive], maxOutputBytes)
 
@@ -798,37 +809,37 @@ async function resolveSource(request: SandboxAcquireRequest, configuredWorkspace
 }
 
 function createDaytonaSandbox(
-  client: Daytona,
+  client: DaytonaV2Client,
   options: Readonly<ParsedDaytonaSandboxOptions>
 ): Promise<DaytonaSdkSandbox> {
-  if (options.image !== undefined) {
-    const params = {
-      ...options.create,
-      image: options.image,
-    } as CreateSandboxFromImageParams
-
-    return client.create(params, options.createOptions)
+  if (options.snapshot !== undefined) {
+    return client.createFromSnapshot(options.snapshot, options.create as CreateSandboxFromSnapshotOptions | undefined)
   }
 
-  const snapshotOptions =
-    options.createOptions?.timeout === undefined
-      ? undefined
-      : {
-          timeout: options.createOptions.timeout,
-        }
+  const image = options.image ?? DEFAULT_IMAGE
 
-  const params =
-    options.create === undefined && options.snapshot === undefined
-      ? undefined
-      : ({
-          ...options.create,
-          ...(options.snapshot === undefined ? {} : { snapshot: options.snapshot }),
-        } as CreateSandboxFromSnapshotParams)
+  if (typeof image !== "string") {
+    return client.createFromBuild(image, options.create as CreateFromBuildOptions | undefined)
+  }
 
-  return client.create(params as CreateSandboxFromSnapshotParams | undefined, snapshotOptions)
+  // Daytona v2 create() expects a registered image name or `img_...` ID.
+  // Registry image references (containing `/`, `:`, or `@`) import cleanly
+  // through a bare `ImageBuilder.fromRegistry(...)` without starting a build.
+  if (isRegistryImageReference(image)) {
+    return client.createFromBuild(
+      ImageBuilder.fromRegistry(image),
+      options.create as CreateFromBuildOptions | undefined
+    )
+  }
+
+  return client.create(image, options.create as CreateSandboxOptions | undefined)
 }
 
-function guestPath(root: string, cwd: string): string {
+function isRegistryImageReference(image: string): boolean {
+  return image.includes("/") || image.includes(":") || image.includes("@")
+}
+
+function guestPath(guestRoot: string, root: string, cwd: string): string {
   const normalizedRoot = path.posix.normalize(root)
   const normalizedCwd = path.posix.normalize(cwd)
   const relative = path.posix.relative(normalizedRoot, normalizedCwd)
@@ -837,15 +848,7 @@ function guestPath(root: string, cwd: string): string {
     throw new TypeError("Daytona Sandbox command cwd resolves outside its configured root")
   }
 
-  return path.posix.join(GUEST_ROOT, relative)
-}
-
-function shellCommand(command: string, args: readonly string[]): string {
-  return [command, ...args].map(quoteShell).join(" ")
-}
-
-function quoteShell(value: string): string {
-  return `'${value.replaceAll("'", `'"'"'`)}'`
+  return path.posix.join(guestRoot, relative)
 }
 
 function timeoutSeconds(timeoutMs: number | undefined): number | undefined {
@@ -907,6 +910,14 @@ function parseOptions(value: DaytonaSandboxOptions): Readonly<ParsedDaytonaSandb
 
   if (value.image !== undefined && value.snapshot !== undefined) {
     throw new TypeError("Daytona Sandbox accepts either image or snapshot, not both")
+  }
+
+  if (typeof value.image === "string" && value.image.trim().length === 0) {
+    throw new TypeError("Daytona Sandbox image must be a non-empty string or ImageBuilder")
+  }
+
+  if (typeof value.snapshot === "string" && value.snapshot.trim().length === 0) {
+    throw new TypeError("Daytona Sandbox snapshot must be a non-empty string")
   }
 
   const { image: configuredImage, snapshot, ...sharedOptions } = value

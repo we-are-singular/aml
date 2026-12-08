@@ -20,6 +20,6 @@
   },
   "dependencies": {
     "@aml-jsx/sdk": "*",
-    "@daytona/sdk": "0.224.1"
+    "@daytona/sdk": "2.9.0"
   }
 }

@@ -11,7 +11,7 @@ import ProviderHero from "../../../../../components/docs/ProviderHero.astro"
   eyebrow="Sandbox provider"
   title="Daytona Sandbox"
   factory="daytonaSandbox(options?)"
-  summary="The Daytona provider creates a disposable remote Sandbox, uploads the selected Workspace into the provider’s relative workspace directory, and reconciles the full tree on writable release."
+  summary="The Daytona provider creates a disposable remote Sandbox via the Daytona v2 API, uploads the selected Workspace into an absolute workspace directory under the Sandbox user’s home, and reconciles the full tree on writable release."
   bestFor="Remote development environments where Daytona owns provisioning and lifecycle."
   caution="The Workspace is transferred, not mounted. Remote edits can be lost if acquisition, execution, or reconciliation fails before the tree is downloaded."
 />
@@ -20,21 +20,20 @@ import ProviderHero from "../../../../../components/docs/ProviderHero.astro"
 
 Choose Daytona when you want Daytona-managed remote environments and are prepared to provide its credentials/client and validate the selected image or snapshot. It is a transfer-based provider: AML archives the local Workspace, uploads it, runs the workflow remotely, downloads the complete remote tree on writable release, and then destroys the Sandbox.
 
-Daytona starts commands in the Sandbox user’s writable home. AML therefore uses the relative guest root `workspace`, not `/workspace`. The absolute location of that relative directory is provider/runtime dependent; do not hard-code filesystem-root assumptions into Agent prompts.
+Daytona v2 filesystem operations require absolute paths. AML resolves and creates an absolute `workspace` directory under the Sandbox user’s writable home (`$HOME/workspace`) during hydration and scopes commands and file operations below it; do not hard-code filesystem-root assumptions into Agent prompts.
 
 ## Options
 
-| Option           | Type                                  | Default                                  | Contract                                                                                            |
-| ---------------- | ------------------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `image`          | Daytona image reference               | `wearesingular/aml-agent-sandbox:latest` | Selects image-based creation. Mutually exclusive with `snapshot`; may be omitted.                   |
-| `snapshot`       | Daytona snapshot reference            | None                                     | Selects snapshot-based creation. Mutually exclusive with `image`; may be omitted.                   |
-| `client`         | `Daytona`                             | None                                     | Inject an initialized Daytona client. Mutually exclusive with `config`.                             |
-| `config`         | `DaytonaConfig`                       | None                                     | Configuration used to construct a Daytona client lazily.                                            |
-| `create`         | Provider-native create fields         | None                                     | Additional creation parameters. Must not contain `image` or `snapshot`; those are AML root options. |
-| `createOptions`  | `{ timeout?, onSnapshotCreateLogs? }` | None                                     | Daytona creation timeout and optional snapshot-create log callback.                                 |
-| `maxOutputBytes` | `number`                              | `4 * 1024 * 1024`                        | Shared output/transfer budget. Must be a positive safe integer.                                     |
-| `setup`          | `string`                              | None                                     | Runs through `sh -lc` after hydration and before the lease is returned.                             |
-| `workspace`      | `string`                              | None                                     | Fallback local Workspace path. An active `<Workspace />` materialization takes precedence.          |
+| Option           | Type                                   | Default                                  | Contract                                                                                                                |
+| ---------------- | -------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `image`          | `string \| ImageBuilder`               | `wearesingular/aml-agent-sandbox:latest` | Registry reference, registered Daytona image name or ID, or Daytona `ImageBuilder`. Mutually exclusive with `snapshot`. |
+| `snapshot`       | `string`                               | None                                     | Existing Daytona snapshot name or ID. Mutually exclusive with `image`; may be omitted.                                  |
+| `client`         | `Daytona \| DaytonaV2Client`           | None                                     | Inject an initialized Daytona root or v2 client. Mutually exclusive with `config`.                                      |
+| `config`         | `DaytonaConfig`                        | None                                     | Configuration used to construct a Daytona client lazily.                                                                |
+| `create`         | Provider-native Daytona v2 create opts | None                                     | Additional `create*` fields (`waitSeconds`, `buildTimeoutSeconds`, `env`, `resources`, `networkPolicy`, etc.).          |
+| `maxOutputBytes` | `number`                               | `4 * 1024 * 1024`                        | Shared output/transfer budget. Must be a positive safe integer.                                                         |
+| `setup`          | `string`                               | None                                     | Runs through `sh -lc` after hydration and before the lease is returned.                                                 |
+| `workspace`      | `string`                               | None                                     | Fallback local Workspace path. An active `<Workspace />` materialization takes precedence.                              |
 
 `image` and `snapshot` are mutually exclusive, but both may be omitted. With neither root option, AML selects the full `wearesingular/aml-agent-sandbox:latest` image. Choose and pin a full or single-Agent release with the [AML image guide](/docs/sandbox-images/). Do not put either field inside `create`; the provider rejects that configuration to keep environment identity explicit.
 
@@ -120,7 +119,7 @@ Run with `npx vite-node recipe.tsx` after the [project setup](/docs/getting-star
 ## Lifecycle
 
 1. AML resolves the active/fallback Workspace source and validates root/cwd boundaries.
-2. Daytona creates a Sandbox using the selected `image` or `snapshot`; omitting both uses AML's default image. `createOptions.timeout` applies to creation; `onSnapshotCreateLogs` receives provider-native snapshot creation logs.
+2. Daytona creates a Sandbox using the selected `image` (via `createFromBuild()` for registry references and `ImageBuilder`, or `create()` for registered image names and `img_...` IDs) or `snapshot` (`createFromSnapshot()`); omitting both uses AML's default image. Daytona v2 timing and resource options such as `waitSeconds` and `buildTimeoutSeconds` live in `create`.
 3. AML creates a local tar archive of the selected Workspace tree and uploads it to a temporary remote path.
 4. Daytona runs a remote command that clears `workspace`, creates it, extracts the archive, and removes the temporary archive.
 5. The optional setup hook runs through `sh -lc`. Failure rejects acquisition and destroys the Sandbox.

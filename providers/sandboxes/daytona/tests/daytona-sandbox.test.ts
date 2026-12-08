@@ -4,7 +4,15 @@ import os from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
 
-import { DaytonaFileNotFoundError, type Daytona, type Sandbox as DaytonaSdkSandbox } from "@daytona/sdk"
+import type { Daytona, DaytonaV2Client } from "@daytona/sdk"
+import {
+  ImageBuilder,
+  NotFoundError,
+  type ProcessCommand,
+  type ProcessHandle,
+  type Sandbox as DaytonaSdkSandbox,
+  type StreamLogEvent,
+} from "@daytona/sdk/v2"
 import { afterEach, describe, expect, it } from "vitest"
 
 import type { SandboxAcquireRequest } from "@aml-jsx/sdk"
@@ -21,25 +29,22 @@ afterEach(async () => {
 })
 
 describe("daytonaSandbox()", () => {
-  it("uses the AML Agent Sandbox image by default", async () => {
+  it("uses the AML Agent Sandbox image by default via ImageBuilder.fromRegistry", async () => {
     const workspace = await temporaryDirectory("aml-daytona-default-image-")
     await mkdir(path.join(workspace, "repository"), { recursive: true })
     const fake = await FakeDaytona.create()
     const lease = await daytonaSandbox({ client: fake.client, workspace }).acquire(request())
 
-    expect(fake.createCalls).toEqual([
-      {
-        options: undefined,
-        params: {
-          image: "wearesingular/aml-agent-sandbox:latest",
-        },
-      },
-    ])
+    expect(fake.createCalls).toHaveLength(1)
+    expect(fake.createCalls[0]?.kind).toBe("build")
+    expect(fake.createCalls[0]?.options).toBeUndefined()
+    expect(fake.createCalls[0]?.target).toBeInstanceOf(ImageBuilder)
 
     await lease.release()
+    expect(fake.deleteCount).toBe(1)
   })
 
-  it("uses native creation config and reconciles the complete Workspace", async () => {
+  it("uses snapshot creation and reconciles the complete Workspace", async () => {
     const workspace = await temporaryDirectory("aml-daytona-workspace-")
     const repository = path.join(workspace, "repository")
     await mkdir(path.join(repository, "src"), { recursive: true })
@@ -49,8 +54,8 @@ describe("daytonaSandbox()", () => {
     await writeFile(path.join(fake.remoteWorkspace, "output.txt"), "downloaded")
     const provider = daytonaSandbox({
       client: fake.client,
-      createOptions: {
-        timeout: 45,
+      create: {
+        waitSeconds: 45,
       },
       setup: "prepare agent",
       snapshot: "agent-snapshot",
@@ -60,14 +65,15 @@ describe("daytonaSandbox()", () => {
 
     expect(fake.createCalls).toEqual([
       {
-        options: { timeout: 45 },
-        params: { snapshot: "agent-snapshot" },
+        kind: "snapshot",
+        options: { waitSeconds: 45 },
+        target: "agent-snapshot",
       },
     ])
     expect(await archiveFile(fake.uploadedArchive, "input.txt")).toBe("uploaded")
     expect(fake.commands).toContainEqual({
-      command: "'sh' '-lc' 'prepare agent'",
-      cwd: "workspace",
+      argv: ["sh", "-lc", "prepare agent"],
+      cwd: "/home/aml/workspace",
     })
 
     const result = await lease.runtime.exec("node", ["agent.mjs", "hello; literal"], {
@@ -78,14 +84,14 @@ describe("daytonaSandbox()", () => {
 
     expect(result).toEqual({
       exitCode: 0,
-      stderr: "",
+      stderr: "command stderr",
       stdout: "command output",
     })
     expect(fake.commands.at(-1)).toEqual({
-      command: "'node' 'agent.mjs' 'hello; literal'",
-      cwd: "workspace/src",
+      argv: ["node", "agent.mjs", "hello; literal"],
+      cwd: "/home/aml/workspace/src",
       env: { API_KEY: "configured" },
-      timeout: 2,
+      executionTimeoutSeconds: 2,
     })
 
     await lease.runtime.writeFile("repository/context.txt", new TextEncoder().encode("context"))
@@ -97,6 +103,7 @@ describe("daytonaSandbox()", () => {
     fake.modifiedAt = "not-a-timestamp"
     expect(await lease.runtime.stat("repository/context.txt")).toEqual({ kind: "file", size: 7 })
     expect(new TextDecoder().decode(await lease.runtime.readFile("repository/context.txt"))).toBe("context")
+
     const staging = await lease.runtime.createFileStaging()
     await staging.writeFile(".agents/skills/review/SKILL.md", new TextEncoder().encode("skill"))
     expect(fake.files.get(`${staging.root}/.agents/skills/review/SKILL.md`)).toEqual(Buffer.from("skill"))
@@ -121,12 +128,15 @@ describe("daytonaSandbox()", () => {
       stderr: "spawn error",
       stdout: "spawn output",
     })
-    expect(fake.sessionCommands[0]?.request).toMatchObject({
-      command: expect.stringContaining("exec 'node' 'server.mjs'"),
-      runAsync: true,
-      suppressInputEcho: true,
+    expect(fake.startedProcesses[0]).toMatchObject({
+      argv: ["node", "server.mjs"],
+      cwd: "/home/aml/workspace/src",
+      env: { API_KEY: "configured" },
+      keepLogs: "on_exit_ttl",
+      stdin: "open",
     })
-    expect(fake.sessionInputs).toEqual(["input"])
+    expect(fake.processInputs).toEqual(["input"])
+    expect(fake.stdinClosedCount).toBe(1)
 
     await lease.release()
     await expect(readFile(path.join(repository, "output.txt"), "utf8")).resolves.toBe("downloaded")
@@ -134,10 +144,10 @@ describe("daytonaSandbox()", () => {
     expect(fake.deleteCount).toBe(1)
   })
 
-  it("caches a killed exit when Daytona deletes the owned process session", async () => {
+  it("caches a killed exit when Daytona terminates a spawned process", async () => {
     const workspace = await temporaryDirectory("aml-daytona-kill-")
     const fake = await FakeDaytona.create()
-    const releaseLogs = fake.pauseSessionLogs()
+    const releaseLogs = fake.pauseProcessLogs()
     const lease = await daytonaSandbox({ client: fake.client, workspace }).acquire(request({ cwd: ".", root: "." }))
     const process = await lease.runtime.spawn("node", ["server.mjs"])
     const writer = process.stdin.getWriter()
@@ -158,43 +168,49 @@ describe("daytonaSandbox()", () => {
     await lease.release()
   })
 
-  it("combines a root image with native image creation parameters", async () => {
+  it("routes registered image names to create() and registry refs to createFromBuild()", async () => {
     const workspace = await temporaryDirectory("aml-daytona-image-")
     await mkdir(path.join(workspace, "repository"), { recursive: true })
     const fake = await FakeDaytona.create()
-    const onSnapshotCreateLogs = () => undefined
-    const lease = await daytonaSandbox({
+
+    const registeredLease = await daytonaSandbox({
+      client: fake.v2Client,
+      create: {
+        env: { NODE_ENV: "test" },
+        waitSeconds: 30,
+      },
+      image: "aml-agent",
+      workspace,
+    }).acquire(request())
+
+    expect(fake.createCalls[0]).toEqual({
+      kind: "image",
+      options: { env: { NODE_ENV: "test" }, waitSeconds: 30 },
+      target: "aml-agent",
+    })
+    await registeredLease.release()
+
+    const registryLease = await daytonaSandbox({
       client: fake.client,
       create: {
-        envVars: {
-          NODE_ENV: "test",
-        },
-      },
-      createOptions: {
-        onSnapshotCreateLogs,
-        timeout: 30,
+        buildTimeoutSeconds: 120,
+        env: { NODE_ENV: "test" },
+        waitSeconds: 30,
       },
       image: "node:26",
       workspace,
     }).acquire(request())
 
-    expect(fake.createCalls).toEqual([
-      {
-        options: {
-          onSnapshotCreateLogs,
-          timeout: 30,
-        },
-        params: {
-          envVars: {
-            NODE_ENV: "test",
-          },
-          image: "node:26",
-        },
-      },
-    ])
+    expect(fake.createCalls[1]?.kind).toBe("build")
+    expect(fake.createCalls[1]?.target).toBeInstanceOf(ImageBuilder)
+    expect(fake.createCalls[1]?.options).toEqual({
+      buildTimeoutSeconds: 120,
+      env: { NODE_ENV: "test" },
+      waitSeconds: 30,
+    })
 
-    await lease.release()
-    expect(fake.deleteCount).toBe(1)
+    await registryLease.release()
+    expect(fake.deleteCount).toBe(2)
   })
 
   it("does not claim read-only enforcement for transferred Workspaces", async () => {
@@ -217,8 +233,8 @@ describe("daytonaSandbox()", () => {
     const workspace = await temporaryDirectory("aml-daytona-special-file-")
     await mkdir(path.join(workspace, "repository"), { recursive: true })
     const fake = await FakeDaytona.create()
-    fake.files.set("workspace/special", Buffer.from("special"))
-    fake.fileModes.set("workspace/special", "prw-------")
+    fake.files.set("/home/aml/workspace/special", Buffer.from("special"))
+    fake.fileModes.set("/home/aml/workspace/special", "prw-------")
     const lease = await daytonaSandbox({ client: fake.client, workspace }).acquire(request())
 
     await expect(lease.runtime.readFile("repository/special")).rejects.toThrow("must identify a regular file")
@@ -231,9 +247,9 @@ describe("daytonaSandbox()", () => {
     await mkdir(path.join(workspace, "repository"), { recursive: true })
     const fake = await FakeDaytona.create()
     const lease = await daytonaSandbox({ client: fake.client, workspace }).acquire(request())
-    fake.directories.add("workspace/directory")
-    fake.files.set("workspace/link", Buffer.from("target"))
-    fake.fileModes.set("workspace/link", "lrwxrwxrwx")
+    fake.directories.add("/home/aml/workspace/directory")
+    fake.files.set("/home/aml/workspace/link", Buffer.from("target"))
+    fake.fileModes.set("/home/aml/workspace/link", "lrwxrwxrwx")
 
     await expect(lease.runtime.writeFile("repository/directory", new TextEncoder().encode("content"))).rejects.toThrow(
       "file destination must be a regular file"
@@ -274,27 +290,37 @@ describe("daytonaSandbox()", () => {
 })
 
 interface RecordedCommand {
-  readonly command: string
+  readonly argv: readonly string[]
   readonly cwd?: string
   readonly env?: Record<string, string>
-  readonly timeout?: number
+  readonly executionTimeoutSeconds?: number
+}
+
+interface RecordedStart {
+  readonly argv: readonly string[]
+  readonly cwd?: string
+  readonly env?: Record<string, string>
+  readonly keepLogs?: string
+  readonly stdin?: string
 }
 
 class FakeDaytona {
   readonly client: Daytona
+  readonly v2Client: DaytonaV2Client
   readonly commands: RecordedCommand[] = []
-  readonly createCalls: Array<{ options: unknown; params: unknown }> = []
+  readonly createCalls: Array<{ kind: "build" | "image" | "snapshot"; options: unknown; target: unknown }> = []
   deleteCount = 0
-  readonly directories = new Set<string>(["/", "/tmp", "workspace"])
+  readonly directories = new Set<string>(["/", "/tmp", "/home", "/home/aml", "/home/aml/workspace"])
   downloadCount = 0
   readonly fileModes = new Map<string, string>()
   readonly files = new Map<string, Buffer>()
   modifiedAt = "1970-01-01T00:00:01.000Z"
+  readonly processInputs: string[] = []
   readonly remoteWorkspace: string
-  readonly sessionCommands: Array<{ request: Record<string, unknown>; sessionId: string }> = []
-  readonly sessionInputs: string[] = []
-  #sessionDeleted = false
-  #sessionLogGate: Promise<void> = Promise.resolve()
+  readonly startedProcesses: RecordedStart[] = []
+  stdinClosedCount = 0
+  #processKilled = false
+  #processLogGate: Promise<void> = Promise.resolve()
   readonly uploadedArchive: string
   readonly #downloadArchive: string
 
@@ -304,14 +330,23 @@ class FakeDaytona {
     this.#downloadArchive = path.join(directory, "download.tar")
     const sandbox = {
       fs: {
-        createFolder: async (remotePath: string) => {
+        downloadFile: async (_remotePath: string, localPath: string) => {
+          this.downloadCount += 1
+          await cp(this.#downloadArchive, localPath)
+        },
+        mkdir: async (remotePath: string) => {
           this.directories.add(remotePath)
         },
-        deleteFile: async (remotePath: string, recursive = false) => {
+        readBytes: async (remotePath: string) => {
+          const content = this.files.get(remotePath)
+          if (content === undefined) throw new NotFoundError(`missing remote file ${remotePath}`)
+          return Uint8Array.from(content)
+        },
+        remove: async (remotePath: string, options?: { recursive?: boolean }) => {
           this.directories.delete(remotePath)
           this.files.delete(remotePath)
 
-          if (recursive) {
+          if (options?.recursive) {
             for (const directoryPath of this.directories) {
               if (directoryPath.startsWith(`${remotePath}/`)) this.directories.delete(directoryPath)
             }
@@ -320,102 +355,178 @@ class FakeDaytona {
             }
           }
         },
-        downloadFile: async (remotePath: string, localPath?: string) => {
-          if (localPath === undefined) {
-            const content = this.files.get(remotePath)
-            if (content === undefined) throw new Error(`missing remote file ${remotePath}`)
-            return Buffer.from(content)
-          }
-
-          this.downloadCount += 1
-          await cp(this.#downloadArchive, localPath)
-        },
-        getFileDetails: async (remotePath: string) => {
+        stat: async (remotePath: string) => {
           const content = this.files.get(remotePath)
 
           if (content !== undefined) {
             return {
+              group: "aml",
               isDir: false,
+              modTime: this.modifiedAt,
               mode: this.fileModes.get(remotePath) ?? "-rw-r--r--",
               modifiedAt: this.modifiedAt,
+              name: path.posix.basename(remotePath),
+              owner: "aml",
+              path: remotePath,
+              permissions: "0644",
               size: content.byteLength,
             }
           }
 
           if (this.directories.has(remotePath)) {
-            return { isDir: true, mode: "drwxr-xr-x", modifiedAt: this.modifiedAt, size: 0 }
+            return {
+              group: "aml",
+              isDir: true,
+              modTime: this.modifiedAt,
+              mode: "drwxr-xr-x",
+              modifiedAt: this.modifiedAt,
+              name: path.posix.basename(remotePath),
+              owner: "aml",
+              path: remotePath,
+              permissions: "0755",
+              size: 0,
+            }
           }
 
-          throw new DaytonaFileNotFoundError(`missing remote path ${remotePath}`)
+          throw new NotFoundError(`missing remote path ${remotePath}`)
         },
-        moveFiles: async (source: string, destination: string) => {
-          const content = this.files.get(source)
-          if (content === undefined) throw new Error(`missing remote file ${source}`)
-          const target = this.directories.has(destination)
-            ? path.posix.join(destination, path.posix.basename(source))
-            : destination
-          this.files.set(target, content)
-          this.files.delete(source)
-        },
-        uploadFile: async (content: Buffer, remotePath: string) => {
-          this.files.set(remotePath, Buffer.from(content))
-        },
-        uploadFileStream: async (localPath: string) => {
+        uploadFile: async (localPath: string) => {
           await cp(localPath, this.uploadedArchive)
+        },
+        writeBytes: async (remotePath: string, content: Uint8Array) => {
+          this.files.set(remotePath, Buffer.from(content))
         },
       },
       id: "daytona-test",
       process: {
-        createSession: async () => {},
-        deleteSession: async () => {
-          this.#sessionDeleted = true
-        },
-        executeCommand: async (command: string, cwd?: string, env?: Record<string, string>, timeout?: number) => {
-          this.commands.push({
-            command,
-            ...(cwd === undefined ? {} : { cwd }),
-            ...(env === undefined ? {} : { env }),
-            ...(timeout === undefined ? {} : { timeout }),
-          })
+        run: async (
+          command: ProcessCommand,
+          options?: { cwd?: string; env?: Record<string, string>; executionTimeoutSeconds?: number }
+        ) => {
+          const argv = typeof command === "object" && "argv" in command && command.argv ? command.argv : []
 
-          if (command.startsWith("tar -C 'workspace'")) {
-            await execFileAsync("tar", ["-C", this.remoteWorkspace, "-cf", this.#downloadArchive, "."])
+          if (argv[3] === "aml-hydrate") {
+            return {
+              exitCode: 0,
+              logs: [],
+              output: "/home/aml/workspace\n",
+              processId: "hydrate-1",
+              reason: "exited",
+              stderr: "",
+              stdout: "/home/aml/workspace\n",
+            }
           }
+
+          if (argv[0] === "tar" && argv[1] === "-C") {
+            await execFileAsync("tar", ["-C", this.remoteWorkspace, "-cf", this.#downloadArchive, "."])
+            return {
+              exitCode: 0,
+              logs: [],
+              output: "",
+              processId: "reconcile-1",
+              reason: "exited",
+              stderr: "",
+              stdout: "",
+            }
+          }
+
+          this.commands.push({
+            argv,
+            ...(options?.cwd === undefined ? {} : { cwd: options.cwd }),
+            ...(options?.env === undefined ? {} : { env: options.env }),
+            ...(options?.executionTimeoutSeconds === undefined
+              ? {}
+              : { executionTimeoutSeconds: options.executionTimeoutSeconds }),
+          })
 
           return {
             exitCode: 0,
-            result: command.startsWith("'") ? "command output" : "",
+            logs: [],
+            output: "command output",
+            processId: "run-1",
+            reason: "exited",
+            stderr: "command stderr",
+            stdout: "command output",
           }
         },
-        executeSessionCommand: async (sessionId: string, request: Record<string, unknown>) => {
-          this.sessionCommands.push({ request, sessionId })
-          return { cmdId: "command-1" }
-        },
-        getSessionCommand: async () => {
-          if (this.#sessionDeleted) {
-            throw Object.assign(new Error("session not found"), { code: "PROCESS_NOT_FOUND", statusCode: 404 })
-          }
-          return { command: "spawn", exitCode: 0, id: "command-1" }
-        },
-        getSessionCommandLogs: async (
-          _sessionId: string,
-          _commandId: string,
-          onStdout: (chunk: string) => void,
-          onStderr: (chunk: string) => void
+        start: async (
+          command: ProcessCommand,
+          options?: { cwd?: string; env?: Record<string, string>; keepLogs?: string; stdin?: string }
         ) => {
-          await this.#sessionLogGate
-          if (this.#sessionDeleted) return
-          onStdout("spawn output")
-          onStderr("spawn error")
-        },
-        sendSessionCommandInput: async (_sessionId: string, _commandId: string, data: string) => {
-          this.sessionInputs.push(data)
+          const argv = typeof command === "object" && "argv" in command && command.argv ? command.argv : []
+          this.startedProcesses.push({
+            argv,
+            ...(options?.cwd === undefined ? {} : { cwd: options.cwd }),
+            ...(options?.env === undefined ? {} : { env: options.env }),
+            ...(options?.keepLogs === undefined ? {} : { keepLogs: options.keepLogs }),
+            ...(options?.stdin === undefined ? {} : { stdin: options.stdin }),
+          })
+
+          const self = this
+          const handle = {
+            closeStdin: async () => {
+              self.stdinClosedCount += 1
+            },
+            id: "proc-1",
+            kill: async () => {
+              self.#processKilled = true
+            },
+            sandboxId: "daytona-test",
+            async *streamLogs(): AsyncIterable<StreamLogEvent> {
+              await self.#processLogGate
+              if (self.#processKilled) {
+                yield { cursor: "2", result: { reason: "signaled", signal: "KILL" }, type: "state" }
+                yield { cursor: "3", type: "eof" }
+                return
+              }
+              yield {
+                cursor: "1",
+                frame: {
+                  channel: "stdout",
+                  cursor: "1",
+                  data: Buffer.from("spawn output").toString("base64"),
+                  timestampMs: 1,
+                },
+                type: "log",
+              }
+              yield {
+                cursor: "2",
+                frame: {
+                  channel: "stderr",
+                  cursor: "2",
+                  data: Buffer.from("spawn error").toString("base64"),
+                  timestampMs: 2,
+                },
+                type: "log",
+              }
+              yield { cursor: "3", result: { exitCode: 0, reason: "exited" }, type: "state" }
+              yield { cursor: "4", type: "eof" }
+            },
+            wait: async () =>
+              self.#processKilled ? { reason: "signaled", signal: "KILL" } : { exitCode: 0, reason: "exited" },
+            writeStdin: async (data: Uint8Array) => {
+              self.processInputs.push(Buffer.from(data).toString("utf8"))
+            },
+          } as unknown as ProcessHandle
+
+          return handle
         },
       },
+      state: "started",
+      wait: async () => undefined,
     } as unknown as DaytonaSdkSandbox
-    const client = {
-      create: async (params: unknown, options: unknown) => {
-        this.createCalls.push({ options, params })
+
+    const v2 = {
+      create: async (image?: string, options?: unknown) => {
+        this.createCalls.push({ kind: "image", options, target: image })
+        return sandbox
+      },
+      createFromBuild: async (builder: ImageBuilder, options?: unknown) => {
+        this.createCalls.push({ kind: "build", options, target: builder })
+        return sandbox
+      },
+      createFromSnapshot: async (snapshot: string, options?: unknown) => {
+        this.createCalls.push({ kind: "snapshot", options, target: snapshot })
         return sandbox
       },
       delete: async () => {
@@ -423,7 +534,8 @@ class FakeDaytona {
       },
     }
 
-    this.client = client as unknown as Daytona
+    this.v2Client = v2 as unknown as DaytonaV2Client
+    this.client = { v2: this.v2Client } as unknown as Daytona
   }
 
   static async create(): Promise<FakeDaytona> {
@@ -433,9 +545,9 @@ class FakeDaytona {
     return fake
   }
 
-  pauseSessionLogs(): () => void {
+  pauseProcessLogs(): () => void {
     let release!: () => void
-    this.#sessionLogGate = new Promise<void>(resolve => (release = resolve))
+    this.#processLogGate = new Promise<void>(resolve => (release = resolve))
     return release
   }
 }
