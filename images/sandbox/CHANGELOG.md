@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.4
+
+Runtime refresh, patched dependencies, and safer signing.
+
+The Sandbox image now runs on Node.js 26.14.0 LTS with npm 12.2.3 and updated bundled Agent runtimes, embeds AML SDK 0.9.3, and pins patched transitive dependencies. Keyless image signing also closes its duplicated terminal handles before Cosign reads the terminal, removing a signing race. Image variants, commands, and the runtime contract are otherwise unchanged.
+
+- **Refreshed runtime and Agent baselines.** Every variant moves from Node.js 26.13.0 to 26.14.0 LTS and npm 12.2.2 to 12.2.3. Bundled Agents advance to Claude Agent ACP 0.115.1 with Claude Agent SDK 0.3.337, Codex ACP 2.13.0 with Codex 0.174.0, Copilot 1.0.122, GLM 1.19.0, OpenCode 1.19.6, and Pi 1.8.0 with Pi ACP 0.0.35 and Pi MCP Adapter 7.0.1. Existing workflows keep the same commands and image layout; only the pinned versions that ship change. See [Sandbox images](/docs/sandbox-images/) and [Pi Agent](/docs/providers/agents/pi/).
+- **Patched overrides and embedded SDK 0.9.3.** The image package pins Hono 4.13.23, `@hono/node-server` 2.1.11, basic-ftp 6.2.6, cross-spawn 7.1.2, minimatch 11.0.11, tar 8.1.5, and ws 8.23.1 so the locked runtime resolves patched releases. npm 12.2.3 still bundles vulnerable `glob` and `minimatch` copies, so the image keeps `glob` 14.0.2, advances npm's bundled `minimatch` to 11.0.11, and verifies `ip-address` stays at 10.7.5. The package also embeds SDK 0.9.3, bringing the Daytona `@daytona/sdk` v2 provider, ACP v2 and `tar` 8.1.5 updates, Copilot's `--sync-session=off` behavior, and refreshed OpenCode, Modal, and S3 clients to image-hosted workflows. See [SDK changelog](/docs/reference/changelog/sdk/) and [Sandbox images](/docs/sandbox-images/).
+- **Safer keyless signing.** The release publisher now opens `/dev/tty` with paired TTY streams and waits for both duplicated handles to close before releasing the original descriptor. Cosign no longer starts reading the terminal while AML still owns an open input or output stream, removing a race that could stall or fail keyless signing. The change is limited to release tooling and adds a controlling-terminal cleanup test; the published image runtime is unchanged. See [Sandbox changelog](/docs/reference/changelog/sandbox/).
+
+### Commits
+
+- `build(sandbox): update node 26.14.0, npm 12.2.3, bundled agents, and audit overrides` (ff8306d)
+- `fix(sandbox): close signing terminal handles safely` (0ce933b)
+
 ## 0.6.3
 
 Embedded SDK 0.9.2 and security runtime updates.
