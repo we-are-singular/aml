@@ -5,9 +5,9 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import process from "node:process"
 
-const npmVersion = "12.2.2"
+const npmVersion = "12.2.3"
 const ipAddressVersion = "10.7.5"
-const bundledPatches = { glob: "14.0.2", minimatch: "11.0.3" }
+const bundledPatches = { glob: "14.0.2", minimatch: "11.0.11" }
 const args = process.argv.slice(2)
 if (args.length !== 0 && (args.length !== 2 || args[0] !== "--prefix" || !args[1])) {
   throw new Error("Usage: node install-npm.mjs [--prefix <directory>]")
@@ -29,7 +29,7 @@ const npmDirectory = join(globalRoot, "npm")
 const stagingDirectory = mkdtempSync(join(tmpdir(), "aml-npm-patch-"))
 
 try {
-  // npm 12.2.2 still bundles vulnerable glob/minimatch versions. Keep each
+  // npm 12.2.3 still bundles vulnerable glob/minimatch versions. Keep each
   // replacement's dependency tree nested so npm's other bundled packages stay intact.
   execFileSync(
     process.execPath,
@@ -59,7 +59,7 @@ try {
 } finally {
   rmSync(stagingDirectory, { force: true, recursive: true })
 }
-// npm carries dependencies outside the project lockfile. Version 12.2.2 bundles
+// npm carries dependencies outside the project lockfile. Version 12.2.3 bundles
 // the patched leaf itself, so verify it instead of replacing npm's package files.
 const installed = JSON.parse(readFileSync(join(npmDirectory, "node_modules/ip-address/package.json"), "utf8"))
 if (installed.version !== ipAddressVersion)
