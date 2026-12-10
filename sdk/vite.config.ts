@@ -71,7 +71,6 @@ export default defineConfig({
         /^@modelcontextprotocol\/sdk(?:\/.*)?$/,
         /^@daytona\/sdk(?:\/.*)?$/,
         /^@aws-sdk\/client-s3$/,
-        /^@opencode-ai\/sdk(?:\/.*)?$/,
         /^execa$/,
         /^globby$/,
         /^modal(?:\/.*)?$/,

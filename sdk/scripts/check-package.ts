@@ -453,7 +453,6 @@ try {
     "@aws-sdk/client-s3",
     "@daytona/sdk",
     "@modelcontextprotocol/sdk",
-    "@opencode-ai/sdk",
     "@standard-schema/spec",
     "execa",
     "globby",
