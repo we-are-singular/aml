@@ -108,11 +108,14 @@ class OpenCodeAcpProfile implements AcpAgentProfile<"opencode"> {
       : []
 
     const overrideModel = context.request.model ?? this.#options.model
-    const effectiveModel = overrideModel ?? formatConfigModel(this.#options.config.model)
+    const effectiveModel = parseModelSelection(overrideModel ?? this.#options.config.model)
     if (effectiveModel !== undefined) {
-      // OpenCode ACP owns the session model after launch. File and environment
-      // config alone leave the session on OpenCode's fallback model.
-      configuration.push({ id: "model", value: effectiveModel })
+      // OpenCode ACP owns the session model after launch and advertises model
+      // variants under the separate `effort` option once `model` is selected.
+      configuration.push({ id: "model", value: effectiveModel.model })
+      if (effectiveModel.variant !== undefined) {
+        configuration.push({ id: "effort", value: effectiveModel.variant })
+      }
     }
 
     const config: OpenCodeConfig = {
@@ -192,10 +195,19 @@ function permissionRules(rules: OpenCodeConfig["permissions"]): readonly OpenCod
   return Array.isArray(rules) ? rules : []
 }
 
-function formatConfigModel(model: OpenCodeConfig["model"]): string | undefined {
-  if (typeof model === "string") return model
+function parseModelSelection(
+  model: OpenCodeConfig["model"]
+): Readonly<{ readonly model: string; readonly variant?: string }> | undefined {
   if (model === undefined) return undefined
-  return model.variant === undefined
-    ? `${model.providerID}/${model.model}`
-    : `${model.providerID}/${model.model}/${model.variant}`
+  if (typeof model === "string") {
+    const hash = model.lastIndexOf("#")
+    if (hash > 0 && hash < model.length - 1) {
+      return { model: model.slice(0, hash), variant: model.slice(hash + 1) }
+    }
+    return { model }
+  }
+  const base = `${model.providerID}/${model.model}`
+  return model.variant === undefined || model.variant.length === 0
+    ? { model: base }
+    : { model: base, variant: model.variant }
 }

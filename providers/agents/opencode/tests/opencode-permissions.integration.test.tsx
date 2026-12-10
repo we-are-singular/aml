@@ -255,6 +255,25 @@ it("accumulates multi-step providerUsage and populates acpToolCalls.byName acros
   })
 }, 75_000)
 
+it("applies OpenCode v2 #variant and structured model selections through ACP model and effort options", async () => {
+  const fixture = await OpenCodeFixture.create()
+  fixture.respond = () => "variant applied"
+
+  for (const model of ["fixture/probe#high", { providerID: "fixture", model: "probe", variant: "high" }] as const) {
+    const base = fixture.options({
+      model,
+      permissions: [{ action: "subagent", resource: "*", effect: "deny" }],
+    })
+    const { model: _unused, ...withoutOptionModel } = base
+    await expect(
+      new AmlRuntime({ agentProvider: opencodeAgent(withoutOptionModel) }).evaluate(
+        <Agent permissions={{ filesystem: "read-only", shell: false, network: false }}>Say ok.</Agent>,
+        { signal: AbortSignal.timeout(evaluationTimeoutMs) }
+      )
+    ).resolves.toBe("variant applied")
+  }
+}, 75_000)
+
 it("handles ACP permission rejection using OpenCode v2 native semantics", async () => {
   const fixture = await OpenCodeFixture.create()
   fixture.respond = request => {
@@ -473,6 +492,7 @@ class OpenCodeFixture {
                 name: "Fixture",
                 capabilities: { tools: true },
                 limit: { context: 128_000, output: 8192 },
+                variants: [{ id: "high" }],
               },
             },
           },
