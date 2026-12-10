@@ -10,6 +10,29 @@ This page tracks `@aml-jsx/sdk`. Entries are newest first. See [GitHub Releases]
 
 <!-- changelog:entries -->
 
+## SDK v0.10.0 — OpenCode v2 provider and ordered permission rules
+
+Released 2026-12-10.
+
+The SDK moves its built-in OpenCode provider and typed configuration to OpenCode v2, replacing tool and permission tables with ordered last-match-wins rules and changing how native configuration and model variants are expressed. OpenCode v2 permissions, usage, tool names, and Code Mode MCP calls are covered end to end, while the Sandbox line releases v0.6.4 and stages OpenCode 2.5.1 for the next image.
+
+### Highlights
+
+- **OpenCode configuration now targets v2** Existing `opencodeAgent({ config })` values need migration. Top-level `tools` and `permission` tables, including their `agents.aml` counterparts, become ordered `permissions` rules such as `{ action: "subagent", resource: "*", effect: "deny" }`; v2 names `shell` and `subagent` replace `bash` and `task`, and `edit` covers `write` and `patch`. Native sections also move to `agents`, `providers`, `mcp.servers`, string-array `skills`, `commands`, `plugins`, and `snapshots`, and the SDK no longer ships `@opencode-ai/sdk`. [OpenCode Agent](/docs/providers/agents/opencode/)
+- **Model variants select ACP model and effort** A `provider/model#variant` shorthand or structured `{ providerID, model, variant? }` selection now sets the base ACP `model` and applies the variant through the separate `effort` option, instead of folding both into one model string. Launch also changes to `opencode acp <args>`, with the working directory passed through ACP `session/new` and explicit `XDG_CACHE_HOME` preserved. [OpenCode Agent](/docs/providers/agents/opencode/) · [Agent reference](/docs/reference/primitives/agent/)
+- **OpenCode v2 behavior is covered end to end** Integration tests exercise ordered rules at global and `agents.aml` layers, staged Include and Skill reads under external-directory denial, multi-step usage and tool-call summaries, and v2 tool names and inputs. Kitchen-sink smoke also detects MCP calls inside OpenCode v2's `execute` Code Mode tool through completed `tool_call_update` metadata. [OpenCode Agent](/docs/providers/agents/opencode/) · [Compatibility](/docs/compatibility/)
+- **Sandbox v0.6.4 ships; OpenCode 2.5.1 is staged** Sandbox image v0.6.4 embeds SDK 0.9.3 with Node.js 26.14.0, npm 12.2.3, refreshed Agent runtimes, patched dependencies, and safer keyless signing. The repository image package now pins OpenCode 2.5.1 and overrides `protobufjs` to 8.8.1 for the next image release; the published v0.6.4 image still bundles OpenCode 1.19.6, and this SDK release is not yet in a published image. [Sandbox changelog](/docs/reference/changelog/sandbox/) · [Sandbox images](/docs/sandbox-images/)
+
+### Commits
+
+- test(sdk): detect opencode v2 code mode mcp calls in kitchen-sink smoke (368544a)
+- build(sandbox): upgrade bundled opencode cli to v2.5.1 (b3ecfa0)
+- fix(agent-opencode): split model variants into acp model and effort options (43d72f5)
+- fix(sandbox): override protobufjs to clear npm audit gate (2f0e477)
+- test(agent-opencode): #70 verify opencode v2 permissions, usage, and tool names (c91241a)
+- feat(agent-opencode)!: #70 migrate provider and config to opencode v2 (92e89fb)
+- release(sandbox): v0.6.4 (9d8118f)
+
 ## SDK v0.9.3 — Daytona SDK v2 migration and refreshed provider runtimes
 
 Released 2026-12-08.
