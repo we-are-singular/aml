@@ -5,7 +5,6 @@ import {
   type AcpAgentProfile,
   type AgentProvider,
 } from "@aml-jsx/sdk"
-import type { Config } from "@opencode-ai/sdk/v2"
 import path from "node:path"
 
 import {
@@ -13,9 +12,7 @@ import {
   type CapturedOpenCodeAgentOptions,
   type OpenCodeAgentOptions,
 } from "./opencode-agent-options.js"
-import type { OpenCodeConfig } from "./opencode-config.js"
-
-type OpenCodePermissions = Exclude<NonNullable<OpenCodeConfig["permission"]>, string>
+import type { OpenCodeConfig, OpenCodePermissionRule } from "./opencode-config.js"
 
 // Only OpenCode needs these native directory exceptions. The runtime owns the
 // private request association; other providers keep their existing behavior.
@@ -45,33 +42,31 @@ class OpenCodeAcpProfile implements AcpAgentProfile<"opencode"> {
   }
 
   get reservedMcpServerNames(): readonly string[] {
-    return Object.keys(configTable(this.#options.config.mcp))
+    return Object.keys(configTable(this.#options.config.mcp?.servers))
   }
 
   createLaunch(context: Readonly<AcpAgentLaunchContext>): Readonly<AcpAgentLaunch> {
     const configuration: NonNullable<AcpAgentLaunch["configuration"]>[number][] = []
     const initialPromptSections: string[] = []
-    const permission: Record<string, "deny"> = {}
-    const inheritedPermission: Record<string, "deny"> = {}
+    const deniedPermissions: OpenCodePermissionRule[] = []
 
     // OpenCode exposes more granular controls than ACP. Translate the portable
-    // request here while the outer Sandbox remains the hard boundary.
+    // request into v2 last-match-wins permission rules while the outer Sandbox
+    // remains the hard boundary.
     if (context.request.permissions.filesystem === "read-only") {
-      permission.edit = "deny"
-      permission.write = "deny"
-      inheritedPermission.edit = "deny"
+      // OpenCode v2 maps write, edit, and patch tools to the `edit` permission action.
+      deniedPermissions.push({ action: "edit", resource: "*", effect: "deny" })
     }
 
     if (!context.request.permissions.shell) {
-      permission.bash = "deny"
-      inheritedPermission.bash = "deny"
+      deniedPermissions.push({ action: "shell", resource: "*", effect: "deny" })
     }
 
     if (!context.request.permissions.network) {
-      permission.webfetch = "deny"
-      permission.websearch = "deny"
-      inheritedPermission.webfetch = "deny"
-      inheritedPermission.websearch = "deny"
+      deniedPermissions.push(
+        { action: "webfetch", resource: "*", effect: "deny" },
+        { action: "websearch", resource: "*", effect: "deny" }
+      )
     }
 
     if (context.request.system.length > 0) {
@@ -87,82 +82,76 @@ class OpenCodeAcpProfile implements AcpAgentProfile<"opencode"> {
       initialPromptSections.push(`AML JavaScript Tools use these OpenCode MCP tool names:\n${toolMappings}`)
     }
 
-    const configuredAgents = configTable(this.#options.config.agent)
-    const configuredAmlAgent = { ...this.#options.config.agent?.aml }
-    // A custom prompt replaces OpenCode's model-specific coding prompt.
+    const configuredAgents = configTable(this.#options.config.agents)
+    const configuredAmlAgent = { ...this.#options.config.agents?.aml }
+    // A custom system prompt replaces OpenCode's model-specific coding prompt.
     // AML System text instead travels in the initial ACP user turn.
-    delete configuredAmlAgent.prompt
-    const agentPermission = nativePermissions(configuredAmlAgent.tools, configuredAmlAgent.permission)
+    delete configuredAmlAgent.system
     const stagedFiles =
       (globalThis as typeof globalThis & OpenCodeStagingGlobal)[AML_AGENT_STAGED_FILES]?.get(context.request) ?? []
     const stagedDirectories = new Set([
       ...stagedFiles.map(file => path.posix.dirname(file.replaceAll("\\", "/"))),
       ...context.request.skills.map(skill => skill.directory.replaceAll("\\", "/")),
     ])
+    // OpenCode asks for the containing directory's glob, even for one read.
+    // Includes have unique directories; skills grant only their staged package.
+    const stagedExternalRules: OpenCodePermissionRule[] = [...stagedDirectories].map(directory => ({
+      action: "external_directory",
+      resource: path.posix.join(directory, "*"),
+      effect: "allow",
+    }))
 
-    if (stagedDirectories.size > 0) {
-      // OpenCode asks for the containing directory's glob, even for one read.
-      // Includes have unique directories; skills grant only their staged package.
-      const external = agentPermission.external_directory
-      delete agentPermission.external_directory
-      agentPermission.external_directory = {
-        ...(typeof external === "string" ? { "*": external } : external),
-        ...Object.fromEntries(
-          [...stagedDirectories].map(directory => [path.posix.join(directory, "*"), "allow" as const])
-        ),
-      }
-    }
-    const configuredSkills = configTable(this.#options.config.skills)
-    const configuredSkillPaths = Array.isArray(configuredSkills.paths)
-      ? configuredSkills.paths.filter((entry): entry is string => typeof entry === "string")
+    const configuredPermissions = permissionRules(this.#options.config.permissions)
+    const configuredAmlPermissions = permissionRules(configuredAmlAgent.permissions)
+    const configuredSkills = Array.isArray(this.#options.config.skills)
+      ? this.#options.config.skills.filter((entry): entry is string => typeof entry === "string")
       : []
-    const model = context.request.model ?? this.#options.model ?? this.#options.config.model
-    if (model !== undefined) {
+
+    const overrideModel = context.request.model ?? this.#options.model
+    const effectiveModel = overrideModel ?? formatConfigModel(this.#options.config.model)
+    if (effectiveModel !== undefined) {
       // OpenCode ACP owns the session model after launch. File and environment
       // config alone leave the session on OpenCode's fallback model.
-      configuration.push({ id: "model", value: model })
+      configuration.push({ id: "model", value: effectiveModel })
     }
-    const config: Config = {
+
+    const config: OpenCodeConfig = {
       ...this.#options.config,
-      agent: {
+      agents: {
         ...configuredAgents,
         aml: {
           ...configuredAmlAgent,
           mode: "primary",
-          permission: nativePermissions(undefined, agentPermission, permission),
-          tools: {},
+          // Agent rules run after top-level permissions in OpenCode v2, so append
+          // staged directory allowances first and portable denials last.
+          permissions: [...configuredAmlPermissions, ...stagedExternalRules, ...deniedPermissions],
         },
       },
       default_agent: "aml",
-      // OpenCode merges top-level permissions into every native agent profile,
-      // so task subagents receive the same portable AML restrictions.
-      permission: nativePermissions(this.#options.config.tools, this.#options.config.permission, inheritedPermission),
-      // Translate legacy tools ourselves so OpenCode cannot reinsert a wildcard
-      // after native rules or alias a write setting over an AML edit denial.
-      tools: {},
+      // OpenCode applies top-level permissions to every native Agent profile,
+      // so delegated subagents inherit the same portable AML restrictions.
+      permissions: [...configuredPermissions, ...deniedPermissions],
       ...(context.request.skills.length === 0
         ? {}
         : {
-            skills: {
-              ...configuredSkills,
-              paths: [...configuredSkillPaths, ...context.request.skills.map(skill => skill.directory)],
-            },
+            skills: [...configuredSkills, ...context.request.skills.map(skill => skill.directory)],
           }),
-      ...(model === undefined ? {} : { model }),
+      ...(overrideModel === undefined ? {} : { model: overrideModel }),
     }
 
     return Object.freeze({
-      args: ["acp", "--pure", "--cwd", context.cwd, ...this.#options.args],
+      args: ["acp", ...this.#options.args],
       command: this.#options.command,
       configuration: Object.freeze(configuration),
       env: {
         ...this.#options.env,
         OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
         OPENCODE_DB: `${context.stateDirectory}/opencode.db`,
-        XDG_CACHE_HOME: `${context.stateDirectory}/cache`,
+        // Preserve caller-provided cache and data directories so deployments can
+        // share a warm model catalog or request-local login while AML still owns
+        // the invocation database, config, and state directories.
+        XDG_CACHE_HOME: this.#options.env.XDG_CACHE_HOME ?? `${context.stateDirectory}/cache`,
         XDG_CONFIG_HOME: `${context.stateDirectory}/config`,
-        // Callers may stage a request-local login while AML still owns every
-        // other invocation-private OpenCode state directory.
         XDG_DATA_HOME: this.#options.env.XDG_DATA_HOME ?? `${context.stateDirectory}/data`,
         XDG_STATE_HOME: `${context.stateDirectory}/state`,
       },
@@ -183,10 +172,10 @@ class OpenCodeAcpProfile implements AcpAgentProfile<"opencode"> {
 /**
  * Creates an OpenCode Agent through its native ACP server.
  *
- * The selected host or Sandbox must contain the configured OpenCode command.
+ * The selected host or Sandbox must contain the configured OpenCode v2 command.
  * Options are validated and captured before process acquisition. AML translates
- * portable permissions into OpenCode Tool and permission denials, while the
- * enclosing Sandbox remains the process-level enforcement boundary.
+ * portable permissions into OpenCode v2 permission rules, while the enclosing
+ * Sandbox remains the process-level enforcement boundary.
  *
  * @param options Native configuration, command, environment, model, and directory.
  */
@@ -195,38 +184,18 @@ export function opencodeAgent(options: OpenCodeAgentOptions = {}): Readonly<Open
   return defineAcpAgentProvider(profile)
 }
 
-function configTable(value: unknown): Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Readonly<Record<string, unknown>>)
-    : {}
+function configTable<Value>(value: Readonly<Record<string, Value>> | undefined): Readonly<Record<string, Value>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {}
 }
 
-/** Resolves one native config layer while keeping portable denials last. */
-function nativePermissions(
-  tools: OpenCodeConfig["tools"],
-  permission: OpenCodeConfig["permission"],
-  denied: Readonly<Record<string, "deny">> = {}
-): OpenCodePermissions {
-  const rules: OpenCodePermissions = {}
+function permissionRules(rules: OpenCodeConfig["permissions"]): readonly OpenCodePermissionRule[] {
+  return Array.isArray(rules) ? rules : []
+}
 
-  for (const [tool, enabled] of Object.entries(tools ?? {})) {
-    const name = tool === "write" || tool === "patch" ? "edit" : tool
-    rules[name] = enabled ? "allow" : "deny"
-  }
-
-  for (const [name, rule] of Object.entries(
-    typeof permission === "string" ? { "*": permission } : (permission ?? {})
-  )) {
-    // OpenCode uses the last matching rule. Overwriting an object key would
-    // retain its old position before a later wildcard, so reinsert it instead.
-    delete rules[name]
-    rules[name] = rule
-  }
-
-  for (const [name, rule] of Object.entries(denied)) {
-    delete rules[name]
-    rules[name] = rule
-  }
-
-  return rules
+function formatConfigModel(model: OpenCodeConfig["model"]): string | undefined {
+  if (typeof model === "string") return model
+  if (model === undefined) return undefined
+  return model.variant === undefined
+    ? `${model.providerID}/${model.model}`
+    : `${model.providerID}/${model.model}/${model.variant}`
 }
