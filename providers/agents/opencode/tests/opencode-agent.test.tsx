@@ -1,5 +1,5 @@
 import { agent, methods, ndJsonStream, type SessionConfigOption } from "@agentclientprotocol/sdk/unstable"
-import type { Config as OpenCodeSdkConfig } from "@opencode-ai/sdk/v2"
+import type { Info as OpenCodeSchemaConfig } from "@opencode/schema/config"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -24,8 +24,8 @@ import { z } from "zod"
 import { opencodeAgent, type OpenCodeConfig } from "../src/index.js"
 
 describe("opencodeAgent()", () => {
-  it("keeps its documented configuration in exact parity with the bundled OpenCode SDK", () => {
-    expectTypeOf<OpenCodeConfig>().toEqualTypeOf<OpenCodeSdkConfig>()
+  it("keeps its documented configuration in exact parity with the bundled OpenCode v2 schema", () => {
+    expectTypeOf<OpenCodeConfig>().toEqualTypeOf<typeof OpenCodeSchemaConfig.Encoded>()
   })
 
   it("launches the native ACP Agent through the Sandbox process boundary", async () => {
@@ -41,28 +41,39 @@ describe("opencodeAgent()", () => {
         return completedProcess()
       },
     })
-    const providerConfig = {
+    const providersConfig = {
       custom: {
         models: {
-          disabled: { interleaved: false },
+          disabled: { capabilities: { reasoning: { supported: false } } },
           named: {
-            interleaved: "reasoning_text",
-            reasoning_options: [
-              { type: "effort", values: ["low", "high"] },
-              { type: "toggle" },
-              { type: "budget_tokens", min: 1024, max: 8192 },
-            ],
+            capabilities: {
+              reasoning: {
+                supported: true,
+                toggle: true,
+                effort: ["low", "high"],
+                budget: { min: 1024, max: 8192 },
+              },
+            },
+            compatibility: { reasoningField: "reasoning_text" },
           },
-          custom: { interleaved: { field: "custom_reasoning" } },
+          custom: { compatibility: { reasoningField: "custom_reasoning" } },
         },
-        options: { chunkTimeout: false },
+        settings: { chunkTimeout: false },
       },
-    } satisfies NonNullable<OpenCodeConfig["provider"]>
+    } satisfies NonNullable<OpenCodeConfig["providers"]>
     const provider = opencodeAgent({
       args: ["--print-logs"],
       command: "custom-opencode",
-      config: { provider: providerConfig, share: "disabled" },
-      env: { PROVIDER_TOKEN: "configured", XDG_DATA_HOME: "/staged/opencode-data" },
+      config: {
+        agents: { aml: { system: "Should not override native prompt" } },
+        providers: providersConfig,
+        share: "disabled",
+      },
+      env: {
+        PROVIDER_TOKEN: "configured",
+        XDG_CACHE_HOME: "/staged/opencode-cache",
+        XDG_DATA_HOME: "/staged/opencode-data",
+      },
       model: "opencode-go/minimax-m3",
     })
 
@@ -77,33 +88,60 @@ describe("opencodeAgent()", () => {
     ).rejects.toThrow()
     expect(spawned).toHaveLength(1)
     expect(spawned[0]).toMatchObject({
-      args: ["acp", "--pure", "--cwd", "/sandbox/repository", "--print-logs"],
+      args: ["acp", "--print-logs"],
       command: "custom-opencode",
       options: {
         cwd: "repository",
         env: expect.objectContaining({
           OPENCODE_DB: expect.stringMatching(/^\/tmp\/aml-acp-[^/]+\/opencode\.db$/),
           PROVIDER_TOKEN: "configured",
+          XDG_CACHE_HOME: "/staged/opencode-cache",
+          XDG_CONFIG_HOME: expect.stringMatching(/^\/tmp\/aml-acp-[^/]+\/config$/),
           XDG_DATA_HOME: "/staged/opencode-data",
+          XDG_STATE_HOME: expect.stringMatching(/^\/tmp\/aml-acp-[^/]+\/state$/),
         }),
       },
     })
 
     const config = JSON.parse(spawned[0]?.options.env?.OPENCODE_CONFIG_CONTENT ?? "")
     expect(config).toMatchObject({
-      agent: {
+      agents: {
         aml: {
           mode: "primary",
-          permission: {},
-          tools: {},
+          permissions: [],
         },
       },
       default_agent: "aml",
       model: "anthropic/claude-sonnet-4-6",
-      provider: providerConfig,
+      permissions: [],
+      providers: providersConfig,
       share: "disabled",
     })
-    expect(config.agent.aml).not.toHaveProperty("prompt")
+    expect(config.agents.aml).not.toHaveProperty("system")
+  })
+
+  it("isolates XDG_CACHE_HOME and XDG_DATA_HOME by default when unset by the caller", async () => {
+    let env: Readonly<Record<string, string>> | undefined
+    const sandboxProvider = new DeterministicSandboxProvider({
+      exec: command => ({ exitCode: 0, stderr: "", stdout: command === "pwd" ? "/sandbox/repository\n" : "" }),
+      spawn(_command, _args, _request, options) {
+        env = options.env
+        return completedProcess()
+      },
+    })
+
+    await expect(
+      new AmlRuntime({ agentProvider: opencodeAgent() }).evaluate(
+        <Sandbox access="read-write" provider={sandboxProvider}>
+          <Agent>Initial</Agent>
+        </Sandbox>
+      )
+    ).rejects.toThrow()
+
+    expect(env).toMatchObject({
+      XDG_CACHE_HOME: expect.stringMatching(/^\/tmp\/aml-acp-[^/]+\/cache$/),
+      XDG_DATA_HOME: expect.stringMatching(/^\/tmp\/aml-acp-[^/]+\/data$/),
+    })
   })
 
   it("prepends non-empty System content to the first ACP turn in literal tags", async () => {
@@ -149,7 +187,7 @@ describe("opencodeAgent()", () => {
 
       await expect(
         new AmlRuntime({
-          agentProvider: opencodeAgent({ config: { skills: { paths: ["/configured/skills"] } } }),
+          agentProvider: opencodeAgent({ config: { skills: ["/configured/skills"] } }),
           cwd: directory,
         }).evaluate(
           <Sandbox access="read-write" provider={sandboxProvider}>
@@ -161,9 +199,7 @@ describe("opencodeAgent()", () => {
       ).rejects.toThrow()
 
       expect(config).toMatchObject({
-        skills: {
-          paths: ["/configured/skills", expect.stringMatching(/^\/tmp\/aml-agent-[^/]+\/\.agents\/skills\/review$/u)],
-        },
+        skills: ["/configured/skills", expect.stringMatching(/^\/tmp\/aml-agent-[^/]+\/\.agents\/skills\/review$/u)],
       })
       expect(JSON.stringify(config)).not.toContain("Available skill")
     } finally {
@@ -211,6 +247,34 @@ describe("opencodeAgent()", () => {
     )
 
     expect(configuredModels).toEqual([model])
+  })
+
+  it("formats structured config.model selections for ACP model configuration", async () => {
+    const configuredModels: string[] = []
+    const fallbackModel = "opencode/big-pickle"
+    const structuredModel = "opencode/deepseek-v4-flash/high"
+    const sandboxProvider = new DeterministicSandboxProvider({
+      exec: command => ({ exitCode: 0, stderr: "", stdout: command === "pwd" ? "/sandbox/repository\n" : "" }),
+      spawn() {
+        return acpFixtureProcess(() => {}, {
+          advertisedModels: [fallbackModel, structuredModel],
+          currentModel: fallbackModel,
+          onModel: configuredModel => configuredModels.push(configuredModel),
+        })
+      },
+    })
+
+    await new AmlRuntime({
+      agentProvider: opencodeAgent({
+        config: { model: { providerID: "opencode", model: "deepseek-v4-flash", variant: "high" } },
+      }),
+    }).evaluate(
+      <Sandbox provider={sandboxProvider}>
+        <Agent>Initial</Agent>
+      </Sandbox>
+    )
+
+    expect(configuredModels).toEqual([structuredModel])
   })
 
   it("rejects a configured model that the ACP Agent does not advertise", async () => {
@@ -270,7 +334,7 @@ describe("opencodeAgent()", () => {
     expect(prompts).toEqual([])
   })
 
-  it("names generated OpenCode MCP tools in structured turns", async () => {
+  it("names generated OpenCode MCP tools in structured turns and reserves configured server names", async () => {
     let mcpServerNames: readonly string[] = []
     const prompts: string[] = []
     const sandboxProvider = new DeterministicSandboxProvider({
@@ -314,7 +378,9 @@ describe("opencodeAgent()", () => {
         toolPrefix: "review",
         agentProvider: opencodeAgent({
           config: {
-            mcp: { native: { type: "remote", url: "https://example.test/native-mcp" } },
+            mcp: {
+              servers: { native: { type: "remote", url: "https://example.test/native-mcp" } },
+            },
           },
         }),
       }).evaluate(
@@ -343,62 +409,8 @@ describe("opencodeAgent()", () => {
     expect(prompts[1]).toContain('"proof"')
   })
 
-  it("merges caller-disabled native tools before portable permission denials", async () => {
-    let config: Record<string, unknown> | undefined
-    const sandboxProvider = new DeterministicSandboxProvider({
-      exec: command => ({ exitCode: 0, stderr: "", stdout: command === "pwd" ? "/sandbox/repository\n" : "" }),
-      spawn(_command, _args, _request, options) {
-        config = JSON.parse(options.env?.OPENCODE_CONFIG_CONTENT ?? "")
-        return completedProcess()
-      },
-    })
-    const provider = opencodeAgent({
-      config: {
-        agent: { aml: { tools: { edit: true, question: false, write: true } } },
-        permission: { bash: "allow", question: "deny" },
-        tools: { question: true, task: false },
-      },
-    })
-
-    await expect(
-      new AmlRuntime({ agentProvider: provider }).evaluate(
-        <Sandbox provider={sandboxProvider}>
-          <Agent permissions={{ filesystem: "read-only", network: false, shell: false }}>Prompt</Agent>
-        </Sandbox>
-      )
-    ).rejects.toThrow()
-
-    if (config === undefined) throw new Error("OpenCode configuration was not captured")
-    expect(config).toMatchObject({
-      agent: {
-        aml: {
-          permission: {
-            bash: "deny",
-            edit: "deny",
-            webfetch: "deny",
-            websearch: "deny",
-            write: "deny",
-            question: "deny",
-          },
-          tools: {},
-        },
-      },
-      permission: {
-        bash: "deny",
-        edit: "deny",
-        question: "deny",
-        task: "deny",
-        webfetch: "deny",
-        websearch: "deny",
-      },
-    })
-    expect(config).not.toHaveProperty("agent.aml.permission.task")
-    expect(config).not.toHaveProperty("instructions")
-    expect((config.agent as { aml: unknown }).aml).not.toHaveProperty("prompt")
-  })
-
   it("preserves native global and aml profile rules with portable denials ordered last", async () => {
-    let config: OpenCodeSdkConfig | undefined
+    let config: OpenCodeConfig | undefined
     const sandboxProvider = new DeterministicSandboxProvider({
       exec: command => ({ exitCode: 0, stderr: "", stdout: command === "pwd" ? "/sandbox/repository\n" : "" }),
       spawn(_command, _args, _request, options) {
@@ -408,16 +420,27 @@ describe("opencodeAgent()", () => {
     })
     const provider = opencodeAgent({
       config: {
-        agent: {
+        agents: {
           aml: {
-            permission: { bash: "allow", "*": "allow", external_directory: { "/private/*": "deny" } },
+            permissions: [
+              { action: "shell", resource: "*", effect: "allow" },
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "external_directory", resource: "/private/*", effect: "deny" },
+            ],
             steps: 7,
-            tools: { "*": true, write: true },
           },
-          helper: { mode: "subagent", permission: { read: "ask" } },
+          helper: {
+            mode: "subagent",
+            permissions: [{ action: "read", resource: "*", effect: "ask" }],
+          },
         },
-        permission: { edit: "allow", "*": "allow", external_directory: { "*": "deny", "/skills/review/*": "allow" } },
-        tools: { "*": true, task: false },
+        permissions: [
+          { action: "edit", resource: "*", effect: "allow" },
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "subagent", resource: "*", effect: "deny" },
+          { action: "external_directory", resource: "*", effect: "deny" },
+          { action: "external_directory", resource: "/skills/review/*", effect: "allow" },
+        ],
       },
     })
 
@@ -429,38 +452,34 @@ describe("opencodeAgent()", () => {
       )
     ).rejects.toThrow()
 
-    expect(config?.tools).toEqual({})
-    expect(config?.agent?.helper).toEqual({ mode: "subagent", permission: { read: "ask" } })
-    expect(config?.permission).toEqual({
-      "*": "allow",
-      task: "deny",
-      external_directory: { "*": "deny", "/skills/review/*": "allow" },
-      edit: "deny",
-      bash: "deny",
-      webfetch: "deny",
-      websearch: "deny",
+    expect(config?.agents?.helper).toEqual({
+      mode: "subagent",
+      permissions: [{ action: "read", resource: "*", effect: "ask" }],
     })
-    expect(config?.agent?.aml).toMatchObject({
-      steps: 7,
-      tools: {},
-      permission: {
-        "*": "allow",
-        external_directory: { "/private/*": "deny" },
-        edit: "deny",
-        write: "deny",
-        bash: "deny",
-        webfetch: "deny",
-        websearch: "deny",
-      },
-    })
-    expect(Object.keys(config?.agent?.aml?.permission ?? {}).slice(-5)).toEqual([
-      "edit",
-      "write",
-      "bash",
-      "webfetch",
-      "websearch",
+    const portableDenials = [
+      { action: "edit", resource: "*", effect: "deny" },
+      { action: "shell", resource: "*", effect: "deny" },
+      { action: "webfetch", resource: "*", effect: "deny" },
+      { action: "websearch", resource: "*", effect: "deny" },
+    ]
+    expect(config?.permissions).toEqual([
+      { action: "edit", resource: "*", effect: "allow" },
+      { action: "*", resource: "*", effect: "allow" },
+      { action: "subagent", resource: "*", effect: "deny" },
+      { action: "external_directory", resource: "*", effect: "deny" },
+      { action: "external_directory", resource: "/skills/review/*", effect: "allow" },
+      ...portableDenials,
     ])
-    expect(Object.keys(config?.permission ?? {}).slice(-4)).toEqual(["edit", "bash", "webfetch", "websearch"])
+    expect(config?.agents?.aml).toMatchObject({
+      mode: "primary",
+      steps: 7,
+      permissions: [
+        { action: "shell", resource: "*", effect: "allow" },
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "external_directory", resource: "/private/*", effect: "deny" },
+        ...portableDenials,
+      ],
+    })
   })
 
   it("validates process configuration without external work", () => {

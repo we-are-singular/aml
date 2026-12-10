@@ -4,7 +4,17 @@ import { createServer, type Server } from "node:http"
 import os from "node:os"
 import path from "node:path"
 
-import { Agent, AmlRuntime, defineAcpAgentProvider, defineTool, Include, Skill, Tool } from "@aml-jsx/sdk"
+import {
+  Agent,
+  type AmlTraceEvent,
+  AmlRuntime,
+  createTraceSummaryCollector,
+  defineAcpAgentProvider,
+  defineTool,
+  Include,
+  Skill,
+  Tool,
+} from "@aml-jsx/sdk"
 import { afterEach, expect, it, vi } from "vitest"
 import { z } from "zod"
 
@@ -29,14 +39,14 @@ for (const layer of ["global", "agent"] as const) {
       const fixture = await OpenCodeFixture.create()
       const outside =
         tool === "read"
-          ? { filePath: path.join(fixture.root, "outside", "proof.txt") }
+          ? { path: path.join(fixture.root, "outside", "proof.txt") }
           : {
               path: path.join(fixture.repository, "..", "outside"),
               pattern: tool === "glob" ? "**/proof.txt" : "OUTSIDE",
             }
       const inside =
         tool === "read"
-          ? { filePath: path.join(fixture.repository, "proof.txt") }
+          ? { path: path.join(fixture.repository, "proof.txt") }
           : { pattern: tool === "glob" ? "**/proof.txt" : "INSIDE" }
       fixture.respond = request => {
         const results = toolResults(request)
@@ -47,10 +57,13 @@ for (const layer of ["global", "agent"] as const) {
         expect(results[1]?.content).toContain(tool === "glob" ? "proof.txt" : "INSIDE_PROOF")
         return "recovered"
       }
+      const rules: NonNullable<OpenCodeConfig["permissions"]> = [
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "subagent", resource: "*", effect: "deny" },
+        { action: "external_directory", resource: "*", effect: "deny" },
+      ]
       const native: OpenCodeConfig =
-        layer === "global"
-          ? { permission: { external_directory: "deny" }, tools: { "*": true, task: false } }
-          : { agent: { aml: { permission: { external_directory: "deny" }, tools: { "*": true, task: false } } } }
+        layer === "global" ? { permissions: rules } : { agents: { aml: { permissions: rules } } }
 
       await expect(
         new AmlRuntime({ agentProvider: fixture.provider(native) }).evaluate(
@@ -62,25 +75,25 @@ for (const layer of ["global", "agent"] as const) {
       expect(fixture.requests).toHaveLength(3)
       const offered = fixture.requests[0]?.tools.map(tool => tool.function.name)
       expect(offered).toEqual(expect.arrayContaining(["read", "glob", "grep"]))
-      for (const denied of ["bash", "edit", "write", "task", "webfetch", "websearch"]) {
+      for (const denied of ["shell", "edit", "write", "subagent", "webfetch", "websearch"]) {
         expect(offered).not.toContain(denied)
       }
     }, 75_000)
   }
 }
 
-it("honors native scalar, granular and legacy tool rules without widening portable denials", async () => {
+it("honors native ordered rules without widening portable denials", async () => {
   const fixture = await OpenCodeFixture.create()
   fixture.respond = request => {
     const offered = request.tools.map(tool => tool.function.name)
     expect(offered).toContain("read")
-    for (const denied of ["bash", "edit", "write", "task", "glob", "grep", "webfetch", "websearch"]) {
+    for (const denied of ["shell", "edit", "write", "subagent", "glob", "grep", "webfetch", "websearch"]) {
       expect(offered).not.toContain(denied)
     }
     const results = toolResults(request)
-    if (results.length === 0) return { tool: "read", input: { filePath: path.join(fixture.repository, "blocked.txt") } }
+    if (results.length === 0) return { tool: "read", input: { path: path.join(fixture.repository, "blocked.txt") } }
     expect(results[0]?.content).toMatch(/permission|denied|not allowed/i)
-    if (results.length === 1) return { tool: "read", input: { filePath: path.join(fixture.repository, "proof.txt") } }
+    if (results.length === 1) return { tool: "read", input: { path: path.join(fixture.repository, "proof.txt") } }
     expect(results[1]?.content).toContain("INSIDE_PROOF")
     return "narrow rules preserved"
   }
@@ -88,12 +101,16 @@ it("honors native scalar, granular and legacy tool rules without widening portab
   await expect(
     new AmlRuntime({
       agentProvider: fixture.provider({
-        permission: "deny",
-        tools: { "*": true },
-        agent: {
+        permissions: [{ action: "*", resource: "*", effect: "deny" }],
+        agents: {
           aml: {
-            tools: { read: true, glob: false, grep: false, bash: true, write: true },
-            permission: { bash: "allow", "*": "deny", read: { "*": "allow", "*blocked.txt": "deny" } },
+            permissions: [
+              { action: "shell", resource: "*", effect: "allow" },
+              { action: "edit", resource: "*", effect: "allow" },
+              { action: "*", resource: "*", effect: "deny" },
+              { action: "read", resource: "*", effect: "allow" },
+              { action: "read", resource: "*blocked.txt", effect: "deny" },
+            ],
           },
         },
       }),
@@ -121,19 +138,19 @@ it("reads only invocation-staged Includes and skills under external deny, retain
     if (results.length === 0) {
       const stagedInclude = /Read it at `([^`]+)`/.exec(prompt)?.[1]
       expect(stagedInclude).toContain("/.aml/includes/")
-      return { tool: "read", input: { filePath: stagedInclude } }
+      return { tool: "read", input: { path: stagedInclude } }
     }
     expect(results[0]?.content).toContain("STAGED_INCLUDE_PROOF")
-    if (results.length === 1) return { tool: "skill", input: { name: "review" } }
+    if (results.length === 1) return { tool: "skill", input: { id: "review" } }
     expect(results[1]?.content).toContain("STAGED_SKILL_PROOF")
     stagedSkillDirectory =
       /Base directory for this skill: (?:file:\/\/)?([^\n<]+)/.exec(String(results[1]?.content))?.[1]?.trim() ?? ""
     expect(stagedSkillDirectory).toContain("/.agents/skills/review")
     if (results.length === 2)
-      return { tool: "read", input: { filePath: path.join(stagedSkillDirectory, "references/guide.txt") } }
+      return { tool: "read", input: { path: path.join(stagedSkillDirectory, "references/guide.txt") } }
     expect(results[2]?.content).toContain("STAGED_REFERENCE_PROOF")
     if (results.length === 3)
-      return { tool: "read", input: { filePath: path.join(stagedSkillDirectory, "../../../unrelated.txt") } }
+      return { tool: "read", input: { path: path.join(stagedSkillDirectory, "../../../unrelated.txt") } }
     expect(results[3]?.content).toMatch(/permission|denied|not allowed/i)
     if (results.length === 4) return { tool: "aml_check_proof", input: { proof: "JS_PROOF" } }
     expect(results[4]?.content).toContain("JS_PROOF")
@@ -153,9 +170,15 @@ it("reads only invocation-staged Includes and skills under external deny, retain
     new AmlRuntime({
       cwd: fixture.root,
       agentProvider: fixture.provider({
-        tools: { task: false },
-        permission: { external_directory: "deny" },
-        agent: { aml: { permission: { external_directory: "deny" } } },
+        permissions: [
+          { action: "subagent", resource: "*", effect: "deny" },
+          { action: "external_directory", resource: "*", effect: "deny" },
+        ],
+        agents: {
+          aml: {
+            permissions: [{ action: "external_directory", resource: "*", effect: "deny" }],
+          },
+        },
       }),
     }).evaluate(
       <Agent
@@ -173,82 +196,116 @@ it("reads only invocation-staged Includes and skills under external deny, retain
   expect(invoked).toEqual(["JS_PROOF"])
 }, 75_000)
 
-for (const layer of ["global", "agent"] as const) {
-  for (const { tools, enabled } of [
-    { tools: { edit: true, write: false }, enabled: false },
-    { tools: { write: false, edit: true }, enabled: true },
-    { tools: { edit: false, patch: true }, enabled: true },
-    { tools: { patch: true, edit: false }, enabled: false },
-  ]) {
-    it(`preserves native ${layer} legacy alias order for ${JSON.stringify(tools)}`, async () => {
-      const fixture = await OpenCodeFixture.create()
-      fixture.respond = request => {
-        const offered = request.tools.map(tool => tool.function.name)
-        // OpenCode 1.19 maps all three aliases to edit; the last entry wins.
-        for (const tool of ["edit", "write"]) expect(offered.includes(tool)).toBe(enabled)
-        expect(offered).toContain("read")
-        return "native aliases preserved"
+it("accumulates multi-step providerUsage and populates acpToolCalls.byName across tool loops (#70)", async () => {
+  const fixture = await OpenCodeFixture.create()
+  const summaries = createTraceSummaryCollector()
+  const events: AmlTraceEvent[] = []
+  fixture.respond = request => {
+    const results = toolResults(request)
+    if (results.length === 0) {
+      return {
+        tool: "read",
+        input: { path: path.join(fixture.repository, "proof.txt") },
+        usage: { prompt_tokens: 100, completion_tokens: 40, reasoning_tokens: 15 },
       }
-      const native: OpenCodeConfig = layer === "global" ? { tools } : { agent: { aml: { tools } } }
-
-      await expect(
-        new AmlRuntime({ agentProvider: fixture.provider(native) }).evaluate(<Agent>Inspect the fixture.</Agent>, {
-          signal: AbortSignal.timeout(evaluationTimeoutMs),
-        })
-      ).resolves.toBe("native aliases preserved")
-      expect(fixture.requests).toHaveLength(1)
-    }, 75_000)
-  }
-}
-
-for (const continueOnDeny of [false, true]) {
-  it(`handles ACP rejection with continue_loop_on_deny=${continueOnDeny} using native semantics`, async () => {
-    const fixture = await OpenCodeFixture.create()
-    fixture.respond = request => {
-      const results = toolResults(request)
-      if (results.length === 0)
-        return { tool: "glob", input: { path: path.join(fixture.root, "outside"), pattern: "**/proof.txt" } }
-      expect(results[0]?.content).toMatch(/reject|permission|denied/i)
-      if (results.length === 1) return { tool: "read", input: { filePath: path.join(fixture.repository, "proof.txt") } }
-      expect(results[1]?.content).toContain("INSIDE_PROOF")
-      return "recovered after rejection"
     }
-    const options = fixture.options({
-      tools: { task: false },
-      permission: { external_directory: "ask", bash: "deny", edit: "deny", webfetch: "deny", websearch: "deny" },
-      experimental: { continue_loop_on_deny: continueOnDeny },
+    expect(results[0]?.content).toContain("INSIDE_PROOF")
+    if (results.length === 1) {
+      return {
+        tool: "glob",
+        input: { pattern: "*.txt" },
+        usage: { prompt_tokens: 200, completion_tokens: 60, reasoning_tokens: 25 },
+      }
+    }
+    return {
+      text: "done",
+      usage: { prompt_tokens: 300, completion_tokens: 10, reasoning_tokens: 5 },
+    }
+  }
+
+  const runtime = new AmlRuntime({
+    agentProvider: fixture.provider({
+      permissions: [{ action: "subagent", resource: "*", effect: "deny" }],
+    }),
+    trace: summaries.trace,
+  })
+  runtime.on("trace", event => events.push(event))
+
+  await expect(
+    runtime.evaluate(
+      <Agent permissions={{ filesystem: "read-only", shell: false, network: false }}>Inspect proof files.</Agent>,
+      { signal: AbortSignal.timeout(evaluationTimeoutMs) }
+    )
+  ).resolves.toBe("done")
+
+  expect(fixture.requests).toHaveLength(3)
+  const summary = summaries.forRun(events[0]?.runId ?? "")
+  expect(summary).toBeDefined()
+  expect(summary?.acpToolCalls).toEqual({
+    count: 2,
+    byName: { read: 1, glob: 1 },
+  })
+  expect(summary?.providerUsage).toHaveLength(1)
+  const usage = JSON.parse(summary?.providerUsage[0] ?? "{}")
+  expect(usage).toMatchObject({
+    inputTokens: 600,
+    outputTokens: 65,
+    thoughtTokens: 45,
+    totalTokens: 710,
+  })
+}, 75_000)
+
+it("handles ACP permission rejection using OpenCode v2 native semantics", async () => {
+  const fixture = await OpenCodeFixture.create()
+  fixture.respond = request => {
+    const results = toolResults(request)
+    if (results.length === 0)
+      return { tool: "glob", input: { path: path.join(fixture.root, "outside"), pattern: "**/proof.txt" } }
+    expect(results[0]?.content).toMatch(/reject|permission|denied/i)
+    if (results.length === 1) return { tool: "read", input: { path: path.join(fixture.repository, "proof.txt") } }
+    expect(results[1]?.content).toContain("INSIDE_PROOF")
+    return "recovered after rejection"
+  }
+  const options = fixture.options({
+    permissions: [
+      { action: "subagent", resource: "*", effect: "deny" },
+      { action: "external_directory", resource: "*", effect: "ask" },
+      { action: "shell", resource: "*", effect: "deny" },
+      { action: "edit", resource: "*", effect: "deny" },
+      { action: "webfetch", resource: "*", effect: "deny" },
+      { action: "websearch", resource: "*", effect: "deny" },
+    ],
+  })
+  // The real OpenCode profile auto-approves ask requests. Use the shared ACP
+  // lifecycle with explicit rejection to isolate the upstream rejection path.
+  const rejectingProvider = defineAcpAgentProvider({
+    name: "opencode-rejection-fixture",
+    workingDirectory: fixture.repository,
+    createLaunch(context) {
+      return {
+        command,
+        args: ["acp"],
+        permissionPolicy: "reject_once",
+        configuration: [{ id: "model", value: "fixture/probe" }],
+        env: {
+          ...options.env,
+          OPENCODE_CONFIG_CONTENT: JSON.stringify(options.config),
+          OPENCODE_DB: `${context.stateDirectory}/opencode.db`,
+          XDG_DATA_HOME: `${context.stateDirectory}/data`,
+          XDG_CONFIG_HOME: `${context.stateDirectory}/config`,
+          XDG_CACHE_HOME: `${context.stateDirectory}/cache`,
+          XDG_STATE_HOME: `${context.stateDirectory}/state`,
+        },
+      }
+    },
+  })
+  await expect(
+    new AmlRuntime({ agentProvider: rejectingProvider }).evaluate(<Agent>Inspect the fixture.</Agent>, {
+      signal: AbortSignal.timeout(evaluationTimeoutMs),
     })
-    // The real OpenCode profile auto-approves ask requests. Use the shared ACP
-    // lifecycle with explicit rejection to isolate the upstream rejection path.
-    const rejectingProvider = defineAcpAgentProvider({
-      name: "opencode-rejection-fixture",
-      workingDirectory: fixture.repository,
-      createLaunch(context) {
-        return {
-          command,
-          args: ["acp", "--pure", "--cwd", context.cwd],
-          permissionPolicy: "reject_once",
-          configuration: [{ id: "model", value: "fixture/probe" }],
-          env: {
-            ...options.env,
-            OPENCODE_CONFIG_CONTENT: JSON.stringify(options.config),
-            OPENCODE_DB: `${context.stateDirectory}/opencode.db`,
-            XDG_DATA_HOME: `${context.stateDirectory}/data`,
-            XDG_CONFIG_HOME: `${context.stateDirectory}/config`,
-            XDG_CACHE_HOME: `${context.stateDirectory}/cache`,
-            XDG_STATE_HOME: `${context.stateDirectory}/state`,
-          },
-        }
-      },
-    })
-    await expect(
-      new AmlRuntime({ agentProvider: rejectingProvider }).evaluate(<Agent>Inspect the fixture.</Agent>, {
-        signal: AbortSignal.timeout(evaluationTimeoutMs),
-      })
-    ).resolves.toBe(continueOnDeny ? "recovered after rejection" : "")
-    expect(fixture.requests).toHaveLength(continueOnDeny ? 3 : 1)
-  }, 75_000)
-}
+  ).resolves.toBe("")
+  expect(fixture.requests).toHaveLength(1)
+}, 75_000)
 
 it("creates the fixture checkout without reinitializing a hook's repository", async () => {
   const hook = await realpath(await mkdtemp(path.join(os.tmpdir(), "aml-opencode-hook-")))
@@ -274,7 +331,16 @@ interface ModelRequest {
   tools: { function: { name: string } }[]
 }
 
-type ModelReply = string | { tool: string; input: Record<string, unknown> }
+interface ModelUsage {
+  readonly prompt_tokens: number
+  readonly completion_tokens: number
+  readonly reasoning_tokens?: number
+}
+
+type ModelReply =
+  | string
+  | { readonly text: string; readonly usage?: ModelUsage }
+  | { readonly tool: string; readonly input: Record<string, unknown>; readonly usage?: ModelUsage }
 
 function toolResults(request: ModelRequest) {
   return request.messages.filter(message => message.role === "tool")
@@ -311,21 +377,43 @@ class OpenCodeFixture {
             })}\n\n`
           )
         chunk({ role: "assistant" })
-        chunk(
-          typeof reply === "string"
-            ? { content: reply }
-            : {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: `fixture-call-${this.requests.length}`,
-                    type: "function",
-                    function: { name: reply.tool, arguments: JSON.stringify(reply.input) },
-                  },
-                ],
-              }
-        )
-        chunk({}, typeof reply === "string" ? "stop" : "tool_calls")
+        if (typeof reply === "string") {
+          chunk({ content: reply })
+          chunk({}, "stop")
+        } else if ("text" in reply) {
+          chunk({ content: reply.text })
+          chunk({}, "stop")
+        } else {
+          chunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: `fixture-call-${this.requests.length}`,
+                type: "function",
+                function: { name: reply.tool, arguments: JSON.stringify(reply.input) },
+              },
+            ],
+          })
+          chunk({}, "tool_calls")
+        }
+        if (typeof reply !== "string" && reply.usage !== undefined) {
+          const { prompt_tokens, completion_tokens, reasoning_tokens } = reply.usage
+          response.write(
+            `data: ${JSON.stringify({
+              id: `fixture-${this.requests.length}`,
+              object: "chat.completion.chunk",
+              created: 1,
+              model: "fixture",
+              choices: [],
+              usage: {
+                prompt_tokens,
+                completion_tokens,
+                total_tokens: prompt_tokens + completion_tokens,
+                ...(reasoning_tokens === undefined ? {} : { completion_tokens_details: { reasoning_tokens } }),
+              },
+            })}\n\n`
+          )
+        }
         response.end("data: [DONE]\n\n")
       } catch (error) {
         response.writeHead(400, { "content-type": "application/json" })
@@ -367,19 +455,26 @@ class OpenCodeFixture {
       directory: this.repository,
       model: "fixture/probe",
       env: {
+        FIXTURE_API_KEY: "fixture-only",
         OPENCODE_DISABLE_MODELS_FETCH: "true",
         OPENCODE_DISABLE_AUTOUPDATE: "true",
         OPENCODE_DISABLE_PROJECT_CONFIG: "true",
       },
       config: {
         ...config,
-        agent: { ...config.agent, title: { disable: true } },
-        small_model: "fixture/probe",
-        provider: {
+        agents: { ...config.agents, title: { disabled: true } },
+        providers: {
           fixture: {
-            npm: "@ai-sdk/openai-compatible",
-            options: { baseURL: this.#baseURL, apiKey: "fixture-only" },
-            models: { probe: { name: "Fixture", limit: { context: 128_000, output: 8192 } } },
+            env: ["FIXTURE_API_KEY"],
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: { baseURL: this.#baseURL },
+            models: {
+              probe: {
+                name: "Fixture",
+                capabilities: { tools: true },
+                limit: { context: 128_000, output: 8192 },
+              },
+            },
           },
         },
       },
