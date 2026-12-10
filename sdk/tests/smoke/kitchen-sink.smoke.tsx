@@ -434,12 +434,44 @@ async function verifyPersistedWorkspace(
 }
 
 function isContext7ToolCall(event: AmlTraceEvent): boolean {
-  if (event.type !== "event" || event.name !== "acp.session.update" || event.attributes.sessionUpdate !== "tool_call") {
+  if (event.type !== "event" || event.name !== "acp.session.update") {
     return false
   }
 
   const update = event.attributes.update
-  return typeof update === "string" && /context7|resolve[-_ ]library|query[-_ ]docs/i.test(update)
+  if (typeof update !== "string") return false
+
+  const sessionUpdate = event.attributes.sessionUpdate
+  if (sessionUpdate === "tool_call") {
+    return /context7|resolve[-_ ]library|query[-_ ]docs/i.test(update)
+  }
+
+  if (sessionUpdate === "tool_call_update") {
+    // OpenCode v2 runs MCP calls inside its `execute` Code Mode tool: initial
+    // `tool_call` updates report only `execute` with empty input, while completed
+    // `tool_call_update` payloads record invoked MCP tools in rawOutput.metadata.toolCalls.
+    try {
+      const parsed = JSON.parse(update) as {
+        readonly rawOutput?: {
+          readonly metadata?: {
+            readonly toolCalls?: readonly { readonly status?: unknown; readonly tool?: unknown }[]
+          }
+        }
+      }
+      const toolCalls = parsed.rawOutput?.metadata?.toolCalls
+      if (!Array.isArray(toolCalls)) return false
+      return toolCalls.some(
+        call =>
+          typeof call?.tool === "string" &&
+          /context7|resolve[-_ ]library|query[-_ ]docs/i.test(call.tool) &&
+          call.status !== "error"
+      )
+    } catch {
+      return false
+    }
+  }
+
+  return false
 }
 
 function isStagedInclude(event: AmlTraceEvent): boolean {
