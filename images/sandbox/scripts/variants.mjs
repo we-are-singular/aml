@@ -24,7 +24,7 @@ export const agentVariants = Object.freeze({
   },
   opencode: {
     commands: ["opencode"],
-    dependencies: ["opencode-ai"],
+    dependencies: ["@opencode/cli"],
   },
   pi: {
     commands: ["pi-acp", "pi", "pi-mcp-adapter"],

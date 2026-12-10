@@ -15,11 +15,10 @@ RUN node scripts/variants.mjs prepare "$IMAGE_VARIANT" package.json \
     && npm cache clean --force \
     && rm -rf /root/.npm scripts
 
-# OpenCode copies its selected executable into opencode-ai/bin during install.
+# OpenCode copies its selected executable into @opencode/cli/bin during install.
 # Pi's interactive documentation and examples are not used by ACP.
 RUN rm -rf \
-    node_modules/opencode-linux-x64 \
-    node_modules/opencode-linux-x64-baseline \
+    node_modules/@opencode/cli-linux-* \
     node_modules/@earendil-works/pi-coding-agent/docs \
     node_modules/@earendil-works/pi-coding-agent/examples
 

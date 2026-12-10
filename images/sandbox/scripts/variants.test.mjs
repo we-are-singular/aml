@@ -26,7 +26,7 @@ test("full contains every image dependency and Agent command", () => {
 
 test("an Agent variant retains common and selected dependencies only", () => {
   const selected = selectVariantDependencies(manifest, "opencode")
-  assert.deepEqual(Object.keys(selected.dependencies), ["@aml-jsx/cli", "@aml-jsx/sdk", "opencode-ai"])
+  assert.deepEqual(Object.keys(selected.dependencies), ["@aml-jsx/cli", "@aml-jsx/sdk", "@opencode/cli"])
   assert.deepEqual(getVariant("opencode").commands, ["opencode"])
 })
 

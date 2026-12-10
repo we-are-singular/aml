@@ -12,7 +12,7 @@ AML Agent Sandbox variants include selected unmodified third-party packages unde
 | `@openai/codex`                         | Apache-2.0                                  | <https://github.com/openai/codex>                           |
 | `@github/copilot`                       | GitHub Copilot CLI License                  | <https://github.com/github/copilot-cli>                     |
 | `glm-acp-agent`                         | Apache-2.0                                  | <https://github.com/stefandevo/glm-acp-agent>               |
-| `opencode-ai`                           | MIT                                         | <https://github.com/anomalyco/opencode>                     |
+| `@opencode/cli`                         | MIT                                         | <https://github.com/anomalyco/opencode>                     |
 | `pi-acp`                                | MIT                                         | <https://github.com/svkozak/pi-acp>                         |
 | `@earendil-works/pi-coding-agent`       | MIT                                         | <https://github.com/earendil-works/pi>                      |
 | `pi-mcp-adapter`                        | MIT                                         | <https://github.com/nicobailon/pi-mcp-adapter>              |

@@ -28,8 +28,8 @@
     "@earendil-works/pi-coding-agent": "1.8.0",
     "@github/copilot": "1.0.122",
     "@openai/codex": "0.174.0",
+    "@opencode/cli": "2.5.1",
     "glm-acp-agent": "1.19.0",
-    "opencode-ai": "1.19.6",
     "pi-acp": "0.0.35",
     "pi-mcp-adapter": "7.0.1"
   },
@@ -53,6 +53,6 @@
     "ws": "8.23.1"
   },
   "allowScripts": {
-    "opencode-ai@1.19.6": true
+    "@opencode/cli@2.5.1": true
   }
 }
