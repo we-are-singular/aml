@@ -156,7 +156,7 @@ const result = await new AmlRuntime({
 console.log(result)
 ```
 
-The OpenCode profile launches `opencode acp --pure --cwd ...` and AML's ACP engine relays configured MCP requests through an invocation-owned bridge. The MCP server still owns its authentication and authorization; the runtime allowlist only constrains the server name AML may attach.
+The OpenCode profile launches `opencode acp` and AML's ACP engine relays configured MCP requests through an invocation-owned bridge. The MCP server still owns its authentication and authorization; the runtime allowlist only constrains the server name AML may attach.
 
 <Aside type="caution" title="Networked and credentialed means operationally real">
   Replace the placeholder URL with a server you control, use TLS, scope the token to read-only invoice access, set

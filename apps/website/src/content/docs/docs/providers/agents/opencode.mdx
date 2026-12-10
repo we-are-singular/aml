@@ -21,31 +21,23 @@ import ProviderHero from "../../../../../components/docs/ProviderHero.astro"
 The profile starts OpenCode with an ACP server command equivalent to:
 
 ```text
-opencode acp --pure --cwd <effective-sandbox-cwd> <your args>
+opencode acp <your args>
 ```
 
-`command` changes the executable; AML always supplies the ACP arguments before your additional `args`. The profile
-injects `OPENCODE_CONFIG_CONTENT` with an AML-owned `aml` primary agent, then gives every acquired session private
-database, cache, config, and state directories. Its data directory is private by default and may be replaced only
-through an explicit `env.XDG_DATA_HOME` setting.
+`command` changes the executable; AML always supplies the `acp` subcommand before your additional `args` and passes the effective Sandbox working directory through ACP `session/new`. The profile injects `OPENCODE_CONFIG_CONTENT` with an AML-owned `aml` primary agent, then gives every acquired session private database, cache, config, data, and state directories. Both cache and data directories are private by default and may be replaced through explicit `env.XDG_CACHE_HOME` or `env.XDG_DATA_HOME` settings.
 
-<Aside type="note" title="Native OpenCode configuration">
-  The `config` option is OpenCode's typed `Config` object from `@opencode-ai/sdk/v2`, not an AML-specific arbitrary bag.
-  AML preserves your configuration and then overlays the `aml` agent profile, `default_agent`, and effective model
-  needed for the session.
+<Aside type="note" title="Native OpenCode v2 configuration">
+  The `config` option is OpenCode v2's typed `OpenCodeConfig` object (verified in exact parity against
+  `@opencode/schema`), not an AML-specific arbitrary bag. AML preserves your configuration and then overlays the `aml`
+  agent profile, `default_agent`, staged `skills`, portable `permissions` rules, and effective model needed for the
+  session.
 </Aside>
 
-The XDG directories isolate OpenCode-native user state. `XDG_DATA_HOME`, which contains OpenCode's `auth.json`, is
-invocation-private by default. A caller may explicitly point it at a staged data directory through `env`, while AML
-still owns the invocation's session database and every other XDG directory. Prefer a dedicated request-local data
-directory or an environment credential over sharing the operator's complete interactive OpenCode data directory.
+The XDG directories isolate OpenCode-native user state. `XDG_DATA_HOME`, which contains OpenCode's credentials, and `XDG_CACHE_HOME`, which caches the model catalog, are invocation-private by default. A caller may explicitly point either at a staged directory through `env` (for example, to reuse a warm model catalog or request-local login), while AML still owns the invocation's session database, config, and state directories. Prefer a dedicated request-local data directory or an environment credential over sharing the operator's complete interactive OpenCode data directory.
 
-OpenCode still loads project rules from `AGENTS.md`, or
-`CLAUDE.md` when no project `AGENTS.md` exists. It can also fall back to `~/.claude/CLAUDE.md` because this profile does
-not replace `HOME`; set `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1` in `env` when that compatibility behavior is unwanted.
-Loaded rules remain OpenCode system instructions. AML-authored System content is delivered separately as a first-turn prelude.
+OpenCode still loads project rules from `AGENTS.md`, or `CLAUDE.md` when no project `AGENTS.md` exists. It can also fall back to `~/.claude/CLAUDE.md` because this profile does not replace `HOME`; set `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1` in `env` when that compatibility behavior is unwanted. Loaded rules remain OpenCode system instructions. AML-authored System content is delivered separately as a first-turn prelude.
 
-Authored [`<Skill />`](/docs/reference/primitives/skill/) packages use OpenCode's native discovery. AML preserves any configured `skills.paths` entries and appends each invocation-private staged package directory. It does not inline the Skill body or mutate the source package.
+Authored [`<Skill />`](/docs/reference/primitives/skill/) packages use OpenCode's native discovery. AML preserves any configured `skills` entries and appends each invocation-private staged package directory. It does not inline the Skill body or mutate the source package.
 
 ## Prerequisites
 
@@ -69,7 +61,7 @@ Authored [`<Skill />`](/docs/reference/primitives/skill/) packages use OpenCode'
 Install OpenCode through its published CLI package, verify the executable, and configure at least one model provider:
 
 ```sh title="Terminal"
-npm install --global opencode-ai@1.19.6
+npm install --global @opencode/cli@2.5.1
 opencode --version
 opencode auth login
 opencode auth list
@@ -77,11 +69,9 @@ opencode auth list
 
 `opencode auth login` stores provider credentials in OpenCode's own data directory. `opencode auth list` also reports provider credentials discovered through environment variables. AML does not copy those credentials into a Workspace or infer which model provider you intended.
 
-For an isolated invocation, pass the provider credential through `env` or stage the required OpenCode data into a
-dedicated directory and set `env.XDG_DATA_HOME` to it. `OPENCODE_DB` remains invocation-private even when the data
-directory is explicitly staged, so the Agent does not import or persist interactive session history.
+For an isolated invocation, pass the provider credential through `env` or stage the required OpenCode data into a dedicated directory and set `env.XDG_DATA_HOME` to it. `OPENCODE_DB` remains invocation-private even when the data directory is explicitly staged, so the Agent does not import or persist interactive session history.
 
-The AML repository currently pins `opencode-ai@1.19.6` for its integration toolchain and `@opencode-ai/sdk@1.19.6` for the typed provider configuration. These versions are the repository's verification baseline, not a claim that every newer OpenCode release is compatible. Re-run the provider integration path when changing either side.
+The AML repository currently pins `@opencode/cli@2.5.1` for its integration toolchain and verifies `OpenCodeConfig` against `@opencode/schema@2.5.1`. These versions are the repository's verification baseline, not a claim that every newer OpenCode release is compatible. Re-run the provider integration path when changing either side.
 
 For container execution, the [OpenCode image variant](/docs/sandbox-images/#choose-a-variant) includes this baseline. The default full image includes it too. The [alternative image guide](/docs/providers/sandboxes/images/#opencode-cloudflare-sandbox) also documents Cloudflare's OpenCode-specific image.
 
@@ -140,17 +130,17 @@ import { Agent, AmlRuntime, opencodeAgent } from "@aml-jsx/sdk"
 
 const provider = opencodeAgent({
   config: {
-    provider: {
+    providers: {
       "zai-coding": {
-        npm: "@ai-sdk/openai-compatible",
-        options: {
+        env: ["Z_AI_API_KEY"],
+        package: "@opencode/ai/providers/openai-compatible",
+        settings: {
           baseURL: "https://api.z.ai/api/coding/paas/v4",
-          apiKey: "{env:Z_AI_API_KEY}",
         },
         models: {
-          "glm-5.3": { name: "GLM-5.3" },
-          "glm-5-turbo": { name: "GLM-5-Turbo" },
-          "glm-4.7": { name: "GLM-4.7" },
+          "glm-5.3": { name: "GLM-5.3", capabilities: { tools: true } },
+          "glm-5-turbo": { name: "GLM-5-Turbo", capabilities: { tools: true } },
+          "glm-4.7": { name: "GLM-4.7", capabilities: { tools: true } },
         },
       },
     },
@@ -163,16 +153,14 @@ const answer = await new AmlRuntime({ agentProvider: provider }).evaluate(
 )
 ```
 
-`Z_AI_API_KEY` must be present in the environment that launches OpenCode; the `{env:…}` reference is OpenCode's own
-interpolation. Confirm the current endpoint, model ids, and key management on
-[Z.ai's Coding Plan documentation](https://docs.z.ai/devpack/overview) when upgrading either side.
+`Z_AI_API_KEY` must be present in the environment that launches OpenCode; the provider's `env` list tells OpenCode where to discover the credential. Confirm the current endpoint, model ids, and key management on [Z.ai's Coding Plan documentation](https://docs.z.ai/devpack/overview) when upgrading either side.
 
 ## Options and precedence
 
 | Option      | Type                     | Default      | Semantics                                                                            |
 | ----------- | ------------------------ | ------------ | ------------------------------------------------------------------------------------ |
 | `command`   | `string`                 | `"opencode"` | OpenCode executable or launcher. Must be non-empty, trimmed, and free of null bytes. |
-| `args`      | `readonly string[]`      | `[]`         | Appended after AML's `acp --pure --cwd <cwd>` arguments.                             |
+| `args`      | `readonly string[]`      | `[]`         | Appended after AML's `acp` subcommand.                                               |
 | `config`    | `OpenCodeConfig`         | `{}`         | JSON-compatible OpenCode configuration captured before process acquisition.          |
 | `directory` | `string`                 | —            | Fallback launch directory when no Sandbox supplies one.                              |
 | `env`       | `Record<string, string>` | `{}`         | Provider credentials and environment configuration.                                  |
@@ -184,22 +172,22 @@ Model precedence is:
 2. `opencodeAgent({ model: "..." })`
 3. `opencodeAgent({ config: { model: "..." } })`
 
-AML sets `default_agent` to `aml` and merges the existing `config.agent` table, replacing the `aml` profile with the session-specific profile. This profile is `mode: "primary"` and exposes only the tools allowed by AML's normalized permission request. AML also merges its deny rules into the top-level OpenCode permission policy, which OpenCode applies to every native agent profile. Native `task` subagents therefore inherit the parent AML restrictions without disabling delegation.
+AML sets `default_agent` to `aml` and merges the existing `config.agents` table, replacing the `aml` profile with the session-specific profile. This profile is `mode: "primary"` and appends staged-directory allow rules and portable AML deny rules at the end of its ordered `permissions` ruleset. AML also appends its deny rules at the end of top-level `config.permissions`, which OpenCode applies to every native agent profile. Native `subagent` profiles therefore inherit the parent AML restrictions without disabling delegation.
 
-OpenCode replaces its model-specific base coding prompt when a custom Agent has a non-empty `prompt`, so AML does not set that field. ACP has no system-message field; when the effective AML System text is non-empty, AML prepends it to the first user turn inside literal `<SYSTEM>` tags. Empty System content adds no prelude. This preserves OpenCode's native model-specific prompt, but the ACP protocol still carries the prelude as user-role content.
+OpenCode replaces its model-specific base coding prompt when a custom Agent has a non-empty `system`, so AML does not set that field. ACP has no system-message field; when the effective AML System text is non-empty, AML prepends it to the first user turn inside literal `<SYSTEM>` tags. Empty System content adds no prelude. This preserves OpenCode's native model-specific prompt, but the ACP protocol still carries the prelude as user-role content.
 
 ## Permission mapping
 
-| AML permission            | OpenCode tools                      | OpenCode permissions                |
-| ------------------------- | ----------------------------------- | ----------------------------------- |
-| `filesystem: "read-only"` | Disables `edit` and `write`         | Denies `edit` and `write`           |
-| `shell: false`            | Disables `bash`                     | Denies `bash`                       |
-| `network: false`          | Disables `webfetch` and `websearch` | Denies both network tools           |
-| Default permission        | Keeps tools enabled                 | Uses the AML profile's allow policy |
+| AML permission            | OpenCode v2 permission rules                                                                                                 |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `filesystem: "read-only"` | Appends `{ action: "edit", resource: "*", effect: "deny" }` (covers `edit`, `write`, and `patch`)                            |
+| `shell: false`            | Appends `{ action: "shell", resource: "*", effect: "deny" }`                                                                 |
+| `network: false`          | Appends `{ action: "webfetch", resource: "*", effect: "deny" }` and `{ action: "websearch", resource: "*", effect: "deny" }` |
+| Default permission        | Preserves configured `permissions` rules without extra portable denials                                                      |
 
 These mappings are provider-native controls. They do not grant access beyond the enclosing Sandbox, and an OpenCode policy cannot make a read-only Sandbox writable. Conversely, a writable host Sandbox is not made safe merely because an Agent prompt asks it to be careful.
 
-Configured top-level permissions are preserved, but AML deny rules take precedence for a restricted evaluation. Child agents may narrow that policy further; they cannot regain filesystem, shell, or network tools denied by the parent AML request.
+Configured top-level and `agents.aml` permissions are preserved, and AML appends its deny rules last so OpenCode's last-match-wins evaluation enforces restricted evaluations. Built-in child agents inherit top-level `permissions` and cannot regain filesystem, shell, or network tools denied by the parent AML request.
 
 ## State isolation and lifecycle
 
@@ -207,16 +195,13 @@ For each acquired session AML sets:
 
 ```text
 OPENCODE_DB       <state>/opencode.db
-XDG_CACHE_HOME    <state>/cache
+XDG_CACHE_HOME    <state>/cache (default) or an explicit env.XDG_CACHE_HOME
 XDG_CONFIG_HOME   <state>/config
 XDG_DATA_HOME     <state>/data (default) or an explicit env.XDG_DATA_HOME
 XDG_STATE_HOME    <state>/state
 ```
 
-The profile creates the launch configuration after AML has resolved the effective Sandbox cwd and capabilities.
-`OPENCODE_DB`, cache, config, and state always remain invocation-owned. AML then starts the ACP session, streams turns,
-validates the response, and releases provider-owned state through the shared lifecycle. Do not persist these temporary
-directories as a Workspace artifact unless you intentionally want OpenCode session state in your application.
+The profile creates the launch configuration after AML has resolved the effective Sandbox cwd and capabilities. `OPENCODE_DB`, config, and state always remain invocation-owned. AML then starts the ACP session, streams turns, validates the response, and releases provider-owned state through the shared lifecycle. Do not persist these temporary directories as a Workspace artifact unless you intentionally want OpenCode session state in your application.
 
 ## Failure modes and troubleshooting
 
