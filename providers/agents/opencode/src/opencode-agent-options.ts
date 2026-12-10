@@ -5,7 +5,7 @@ import type { OpenCodeConfig } from "./opencode-config.js"
  */
 export interface OpenCodeAgentOptions {
   /**
-   * Arguments appended after AML's `acp --pure --cwd <cwd>` arguments.
+   * Arguments appended after AML's `acp` subcommand.
    *
    * Defaults to `[]`; entries cannot contain null bytes.
    */
@@ -38,7 +38,8 @@ export interface OpenCodeAgentOptions {
    * Additional environment variables for credentials and provider settings.
    *
    * Defaults to `{}`. AML writes invocation-private OpenCode state variables
-   * afterward; only an explicit `XDG_DATA_HOME` is intentionally preserved.
+   * afterward; explicit `XDG_CACHE_HOME` and `XDG_DATA_HOME` values are
+   * intentionally preserved.
    */
   readonly env?: Readonly<Record<string, string>>
 
