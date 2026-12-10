@@ -42,7 +42,7 @@ The first command prints the current filename-derived catalog. Treat that output
 
 The root `npm run example` command loads `.env` when present. Its task environment forwards `AML_*`, `OPENCODE_API_KEY`, `OPENAI_API_KEY`, and `Z_AI_API_KEY`; export or store the credentials required by the selected example without committing them. Existing shell variables take precedence over `.env`. Use absolute paths for input files and evidence directories because the runner executes inside the examples package.
 
-If you installed with `--ignore-scripts`, deterministic examples can run while a native executable is still unprepared. Before live OpenCode examples, verify the repository installation with `npm exec -- opencode --version`; run `npm rebuild opencode-ai` if it reports that its postinstall script was skipped.
+If you installed with `--ignore-scripts`, deterministic examples can run while a native executable is still unprepared. Before live OpenCode examples, verify the repository installation with `npm exec -- opencode --version`; run `npm rebuild @opencode/cli` if it reports that its postinstall script was skipped.
 
 Each maintained example also exports an AML tree, so the experimental CLI can run one source file directly. Build the repository CLI and try the credential-free basic example:
 
