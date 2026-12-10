@@ -1,6 +1,6 @@
 {
   "name": "@aml-jsx/agent-sandbox-image",
-  "version": "0.6.4",
+  "version": "0.7.0",
   "private": true,
   "description": "AML's portable, tested runtime image for ACP coding Agents",
   "license": "MIT",
@@ -24,7 +24,7 @@
     "@agentclientprotocol/claude-agent-acp": "0.115.1",
     "@agentclientprotocol/codex-acp": "2.13.0",
     "@aml-jsx/cli": "0.3.5",
-    "@aml-jsx/sdk": "0.9.3",
+    "@aml-jsx/sdk": "0.10.0",
     "@earendil-works/pi-coding-agent": "1.8.0",
     "@github/copilot": "1.0.122",
     "@openai/codex": "0.174.0",

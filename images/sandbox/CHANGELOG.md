@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0
+
+Bundled OpenCode 2.5.1 and a patched protobufjs override.
+
+The Sandbox image now bundles OpenCode 2.5.1 through the renamed `@opencode/cli` package and pairs it with embedded AML SDK 0.10.0, which targets OpenCode v2 configuration. The `opencode` command, variant tags, and image layout are unchanged, but image-hosted `opencodeAgent({ config })` values need the v2 migration. A new `protobufjs` override also moves the shipped dependency to 8.8.1 so the production audit gate passes.
+
+- **OpenCode 2.5.1 and the embedded SDK 0.10.0 v2 baseline.** The `full` and `opencode` variants move from `opencode-ai` 1.19.6 to `@opencode/cli` 2.5.1, and the image embeds SDK 0.10.0 in place of 0.9.3. The `opencode` command and variant tags stay the same—`opencode --version` reports 2.5.1—while the Dockerfile cleanup, README, third-party notices, and variant dependency checks track the renamed package. Because SDK 0.10.0's `opencodeAgent()` targets OpenCode v2, existing `opencodeAgent({ config })` values that use v1 `tools` and `permission` tables must migrate to ordered `permissions` rules (`shell` and `subagent` replace `bash` and `task`, and `edit` covers `write` and `patch`); native configuration moves to v2 sections such as `agents`, `providers`, and `mcp.servers`, and the embedded tree stops shipping `@opencode-ai/sdk`. Node.js, npm, and the other Agent pins are unchanged. See [OpenCode Agent](/docs/providers/agents/opencode/), [Sandbox images](/docs/sandbox-images/), and [SDK changelog](/docs/reference/changelog/sdk/).
+- **Patched `protobufjs` in the shipped runtime.** The image package overrides `protobufjs` 7.6.5 with 8.8.1, replacing the release that the production `npm audit` gate flagged. The override applies to the runtime tree installed by `npm ci --omit=dev` in every variant: `protobufjs` resolves through the embedded SDK's Modal client and, in the `full` and `pi` variants, through Pi's Google GenAI client. No AML command or portable API changes. See [Sandbox images](/docs/sandbox-images/).
+
+### Commits
+
+- `build(sandbox): upgrade bundled opencode cli to v2.5.1` (b3ecfa0)
+- `fix(sandbox): override protobufjs to clear npm audit gate` (2f0e477)
+
 ## 0.6.4
 
 Runtime refresh, patched dependencies, and safer signing.
