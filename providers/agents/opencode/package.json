@@ -21,7 +21,9 @@
     "test:integration": "vitest run tests/opencode-agent.integration.test.tsx"
   },
   "dependencies": {
-    "@aml-jsx/sdk": "*",
-    "@opencode-ai/sdk": "1.19.6"
+    "@aml-jsx/sdk": "*"
+  },
+  "devDependencies": {
+    "@opencode/schema": "2.5.1"
   }
 }
