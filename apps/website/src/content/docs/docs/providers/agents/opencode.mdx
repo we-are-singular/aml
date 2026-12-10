@@ -73,7 +73,7 @@ For an isolated invocation, pass the provider credential through `env` or stage 
 
 The AML repository currently pins `@opencode/cli@2.5.1` for its integration toolchain and verifies `OpenCodeConfig` against `@opencode/schema@2.5.1`. These versions are the repository's verification baseline, not a claim that every newer OpenCode release is compatible. Re-run the provider integration path when changing either side.
 
-For container execution, the [OpenCode image variant](/docs/sandbox-images/#choose-a-variant) and default full image are updated to this OpenCode v2 baseline in the sandbox image release following the SDK release (see the [sandbox images guide](/docs/sandbox-images/#choose-a-variant) for the version bundled in each published tag). The [alternative image guide](/docs/providers/sandboxes/images/#opencode-cloudflare-sandbox) also documents Cloudflare's OpenCode-specific image.
+For container execution, the [OpenCode image variant](/docs/sandbox-images/#choose-a-variant) includes this baseline. The default full image includes it too. The [alternative image guide](/docs/providers/sandboxes/images/#opencode-cloudflare-sandbox) also documents Cloudflare's OpenCode-specific image.
 
 <Aside type="caution" title="Install it where the Agent process runs">
   A host-global installation is available to [`localSandbox()`](/docs/providers/sandboxes/local/). Docker, Daytona,
