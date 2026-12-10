@@ -249,32 +249,41 @@ describe("opencodeAgent()", () => {
     expect(configuredModels).toEqual([model])
   })
 
-  it("formats structured config.model selections for ACP model configuration", async () => {
-    const configuredModels: string[] = []
+  it("splits structured and shorthand #variant model selections into ACP model and effort options", async () => {
     const fallbackModel = "opencode/big-pickle"
-    const structuredModel = "opencode/deepseek-v4-flash/high"
-    const sandboxProvider = new DeterministicSandboxProvider({
-      exec: command => ({ exitCode: 0, stderr: "", stdout: command === "pwd" ? "/sandbox/repository\n" : "" }),
-      spawn() {
-        return acpFixtureProcess(() => {}, {
-          advertisedModels: [fallbackModel, structuredModel],
-          currentModel: fallbackModel,
-          onModel: configuredModel => configuredModels.push(configuredModel),
-        })
-      },
-    })
+    const targetModel = "opencode/deepseek-v4-flash"
 
-    await new AmlRuntime({
-      agentProvider: opencodeAgent({
-        config: { model: { providerID: "opencode", model: "deepseek-v4-flash", variant: "high" } },
-      }),
-    }).evaluate(
-      <Sandbox provider={sandboxProvider}>
-        <Agent>Initial</Agent>
-      </Sandbox>
-    )
+    for (const model of [
+      { providerID: "opencode", model: "deepseek-v4-flash", variant: "high" },
+      "opencode/deepseek-v4-flash#high",
+    ] as const) {
+      const configured: Array<{ readonly id: string; readonly value: string }> = []
+      const sandboxProvider = new DeterministicSandboxProvider({
+        exec: command => ({ exitCode: 0, stderr: "", stdout: command === "pwd" ? "/sandbox/repository\n" : "" }),
+        spawn() {
+          return acpFixtureProcess(() => {}, {
+            advertisedEfforts: ["default", "low", "high"],
+            advertisedModels: [fallbackModel, targetModel],
+            currentEffort: "default",
+            currentModel: fallbackModel,
+            onConfig: entry => configured.push(entry),
+          })
+        },
+      })
 
-    expect(configuredModels).toEqual([structuredModel])
+      await new AmlRuntime({
+        agentProvider: opencodeAgent({ config: { model } }),
+      }).evaluate(
+        <Sandbox provider={sandboxProvider}>
+          <Agent>Initial</Agent>
+        </Sandbox>
+      )
+
+      expect(configured).toEqual([
+        { id: "model", value: targetModel },
+        { id: "effort", value: "high" },
+      ])
+    }
   })
 
   it("rejects a configured model that the ACP Agent does not advertise", async () => {
@@ -505,9 +514,12 @@ function completedProcess(): Readonly<SandboxProcess> {
 function acpFixtureProcess(
   onPrompt: (prompt: string) => void,
   options: {
+    readonly advertisedEfforts?: readonly string[]
     readonly advertisedModels?: readonly string[]
     readonly applyModel?: boolean
+    readonly currentEffort?: string
     readonly currentModel?: string
+    readonly onConfig?: (entry: { readonly id: string; readonly value: string }) => void
     readonly onMcpServers?: (servers: readonly { readonly name: string }[]) => void
     readonly onModel?: (value: string) => void
   } = {}
@@ -515,8 +527,9 @@ function acpFixtureProcess(
   const clientToAgent = new TransformStream<Uint8Array, Uint8Array>()
   const agentToClient = new TransformStream<Uint8Array, Uint8Array>()
   let currentModel = options.currentModel
-  const configOptions = (): SessionConfigOption[] =>
-    options.advertisedModels === undefined
+  let currentEffort = options.currentEffort
+  const configOptions = (): SessionConfigOption[] => [
+    ...(options.advertisedModels === undefined
       ? []
       : [
           {
@@ -524,9 +537,22 @@ function acpFixtureProcess(
             id: "model",
             name: "Model",
             options: options.advertisedModels.map(model => ({ name: model, value: model })),
-            type: "select",
+            type: "select" as const,
           },
-        ]
+        ]),
+    ...(options.advertisedEfforts === undefined
+      ? []
+      : [
+          {
+            category: "thought_level",
+            currentValue: currentEffort ?? options.advertisedEfforts[0] ?? "default",
+            id: "effort",
+            name: "Effort",
+            options: options.advertisedEfforts.map(effort => ({ name: effort, value: effort })),
+            type: "select" as const,
+          },
+        ]),
+  ]
   const app = agent({ name: "opencode-test" })
     .onRequest(methods.agent.initialize, ({ params }) => ({
       agentCapabilities: { mcpCapabilities: { http: true } },
@@ -540,9 +566,14 @@ function acpFixtureProcess(
       }
     })
     .onRequest(methods.agent.session.setConfigOption, ({ params }) => {
-      if (params.configId === "model" && typeof params.value === "string") {
-        if (options.applyModel !== false) currentModel = params.value
-        options.onModel?.(params.value)
+      if (typeof params.value === "string") {
+        if (params.configId === "model") {
+          if (options.applyModel !== false) currentModel = params.value
+          options.onModel?.(params.value)
+        } else if (params.configId === "effort") {
+          currentEffort = params.value
+        }
+        options.onConfig?.({ id: params.configId, value: params.value })
       }
       return { configOptions: configOptions() }
     })
