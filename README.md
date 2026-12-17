@@ -191,27 +191,31 @@ Prompt files and Agent Skills are deliberately separate:
 
 ## Core APIs
 
-| API                                   | Purpose                                                                                                          |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `AmlRuntime`                          | Evaluates a complete AML tree, owns budgets and lifecycle events, and returns the final text output.             |
-| `ProcessSignalCancellation`           | Converts application-owned SIGINT/SIGTERM handling into bounded runtime cancellation.                            |
-| `evaluate()`                          | Evaluates AML from inside an active component and returns text or schema-validated structured data.              |
-| `defineTool()`                        | Creates a typed callable Tool for application code or an explicit `<Tool use>` model grant.                      |
-| `defineMcpServer()`                   | Creates an immutable provider-neutral MCP descriptor for a local stdio process or remote Streamable HTTP server. |
-| `defineAgentProvider()`               | Defines an Agent harness adapter implementing AML's provider contract.                                           |
-| `AbstractAgentProvider`               | Optional lifecycle template for custom structural providers outside the built-in ACP path.                       |
-| `AgentProviderSession`                | Narrow invocation session available to custom providers using that lifecycle template.                           |
-| `createAgentProviderTurns()`          | Validates and captures ordered initial and FollowUp turns for a provider session.                                |
-| `executeAgentProviderSession()`       | Executes a captured session with shared cancellation, result selection, and cleanup semantics.                   |
-| `defineSandboxProvider()`             | Defines an ephemeral execution provider.                                                                         |
-| `AbstractSandboxProvider`             | Optional template for staged Sandbox provisioning, initialization, compensation, and release.                    |
-| `ProvisionedSandbox`                  | Acknowledged provider resource used by the Sandbox lifecycle template for compensation and release.              |
-| `SandboxCommand`                      | Captures and validates one portable literal Sandbox command before backend translation.                          |
-| `defineWorkspaceProvider()`           | Defines a durable filesystem materialization provider.                                                           |
-| `createPersistentWorkspaceProvider()` | Builds revision persistence over a user-defined `WorkspaceStorageAdapter`.                                       |
-| `runtime.on()` / `runtime.once()`     | Subscribes to evaluation lifecycle and trace events.                                                             |
-| `withTraceSpan()`                     | Measures application-owned work inside the active function component.                                            |
-| `createTraceSummaryCollector()`       | Derives run-keyed, content-free summaries from the public trace stream.                                          |
+| API                                   | Purpose                                                                                                                                                   |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AmlRuntime`                          | Evaluates a complete AML tree (`evaluate()` or `run()` with `{ output, runId, summary }`), owns budgets, per-call `schema`/`trace`, and lifecycle events. |
+| `ProcessSignalCancellation`           | Converts application-owned SIGINT/SIGTERM handling into bounded runtime cancellation.                                                                     |
+| `evaluate()`                          | Evaluates AML from inside an active component and returns text or schema-validated structured data.                                                       |
+| `defineTool()`                        | Creates a typed callable Tool for application code or an explicit `<Tool use>` model grant.                                                               |
+| `defineMcpServer()`                   | Creates an immutable provider-neutral MCP descriptor for a local stdio process or remote Streamable HTTP server.                                          |
+| `defineAgentProvider()`               | Defines an Agent harness adapter implementing AML's provider contract.                                                                                    |
+| `AbstractAgentProvider`               | Optional lifecycle template for custom structural providers outside the built-in ACP path.                                                                |
+| `AgentProviderSession`                | Narrow invocation session available to custom providers using that lifecycle template.                                                                    |
+| `createAgentProviderTurns()`          | Validates and captures ordered initial and FollowUp turns for a provider session.                                                                         |
+| `executeAgentProviderSession()`       | Executes a captured session with shared cancellation, result selection, and cleanup semantics.                                                            |
+| `defineSandboxProvider()`             | Defines an ephemeral execution provider.                                                                                                                  |
+| `AbstractSandboxProvider`             | Optional template for staged Sandbox provisioning, initialization, compensation, and release.                                                             |
+| `ProvisionedSandbox`                  | Acknowledged provider resource used by the Sandbox lifecycle template for compensation and release.                                                       |
+| `SandboxCommand`                      | Captures and validates one portable literal Sandbox command before backend translation.                                                                   |
+| `defineWorkspaceProvider()`           | Defines a durable filesystem materialization provider.                                                                                                    |
+| `createPersistentWorkspaceProvider()` | Builds revision persistence over a user-defined `WorkspaceStorageAdapter`.                                                                                |
+| `runtime.on()` / `runtime.once()`     | Subscribes to evaluation lifecycle and trace events.                                                                                                      |
+| `withTraceSpan()`                     | Measures application-owned work inside the active function component.                                                                                     |
+| `createConsoleTracer()`               | Writes an indented terminal trace tree for scripts and local debugging.                                                                                   |
+| `createJsonLogger()`                  | Writes flat single-line NDJSON records for Grafana Loki, OpenObserve, Datadog, and container stdout.                                                      |
+| `createLineLogger()`                  | Writes straight single-line plain-text service logs with ISO-8601 timestamps and `key=value` metadata.                                                    |
+| `createTraceNormalizer()`             | Stateful semantic trace normalizer that strips ACP noise, correlates tool calls, and parses token usage.                                                  |
+| `createTraceSummaryCollector()`       | Derives run-keyed, content-free summaries (including normalized `usage` and `usageByModel`) from trace events.                                            |
 
 ## Application observability
 
@@ -230,17 +234,9 @@ and preserve the callback's result or thrown value. Calls outside an active func
 after it settles, are rejected. AML retains allocation of `runId`, `spanId`, and ancestry; applications supply only the
 span name and work to measure.
 
-`createTraceSummaryCollector()` consumes the same public immutable events as any other sink. Summaries are retrieved by
-explicit `runId`, so runtime reuse and overlapping evaluations never depend on a global latest result. They include
-evaluation status and wall duration, Agent session and turn timing, Tool and resource timing, named application spans,
-ACP tool-call counts, raw provider-reported usage entries, and Agent cleanup outcomes. `acpToolCalls` counts initial ACP
-`tool_call` updates and groups them by exact provider-reported capability name. Those names do not portably identify the
-backend or MCP server that handled a call. The separate `tools` aggregate measures declarative AML `<Tool>` execution
-spans, so one call routed to an AML Tool may correctly appear in both; AML does not deduplicate the distinct boundaries.
-Trace-consumer failures remain on the runtime's existing `onTraceError` channel. An empty `providerUsage` means the
-provider reported no usage; AML does not infer model-call counts, token fields, cache behavior, cost, or billing data.
-Each timing aggregate reports `count`, summed `totalDurationMs`, and `slowestMs` when present.
-Completed summaries remain available until the application calls `deleteRun(runId)`.
+`runtime.run(tree, options)` returns `{ output, runId, summary }` directly for a single call (with `{ schema }` and per-call `{ trace }` support), while `createTraceSummaryCollector()` derives the same content-free summaries runtime-wide by explicit `runId`. Summaries include evaluation status and wall duration, Agent session and turn timing, Tool and resource timing, named application spans, ACP tool-call counts, normalized provider-agnostic token totals (`usage` and `usageByModel` using the six canonical ACP v2 counters: `inputTokens`, `outputTokens`, `cachedReadTokens`, `cachedWriteTokens`, `thoughtTokens`, `totalTokens`), raw `providerUsage` JSON entries, and Agent cleanup outcomes. `acpToolCalls` counts initial ACP `tool_call` updates and groups them by exact provider-reported capability name. Those names do not portably identify the backend or MCP server that handled a call. The separate `tools` aggregate measures declarative AML `<Tool>` execution spans, so one call routed to an AML Tool may correctly appear in both; AML does not deduplicate the distinct boundaries. Trace-consumer failures remain on the runtime's existing `onTraceError` channel. When no provider reports usage, `usage` is omitted, `usageByModel` is `[]`, and `providerUsage` is `[]`; AML never infers pricing, currency, or billing totals. Each timing aggregate reports `count`, summed `totalDurationMs`, and `slowestMs` when present. Completed summaries on `createTraceSummaryCollector()` remain available until the application calls `deleteRun(runId)`.
+
+For production log ingestion, attach `createJsonLogger({ fields: { service: "..." } })` for flat single-line NDJSON (Grafana Loki, OpenObserve, Datadog) or `createLineLogger()` for straight single-line text logs; both share `createTraceNormalizer()`, which filters ACP wire noise, correlates ACP tool calls by `toolCallId`, respects component `displayName`, and defaults to `captureContent: false`. Use `createConsoleTracer()` for interactive terminal trees.
 
 See the [production-oriented observability cookbook](./examples/src/operations/trace-summaries.tsx) for custom phase
 timing, request-to-run correlation across concurrent evaluations, optional usage, cleanup, and trace-consumer reporting.

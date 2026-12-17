@@ -90,7 +90,7 @@ Claude, Codex, GitHub Copilot, GLM, OpenCode, and Pi use the same ACP lifecycle 
 
 `<Agent timeoutMs={...}>` optionally bounds one provider session after it acquires an execution slot. The value must be a positive safe integer. AML derives a session signal that aborts when either this timeout expires or the enclosing evaluation is cancelled; the earliest cause wins, and nested Agents retain independent scopes. Expiry follows the same provider cancellation path as caller cancellation. AML awaits provider-owned abort and cleanup before settling the Agent, and preserves both the cancellation cause and any later cleanup failure.
 
-`<Agent schema={Result}>` validates that Agent's structured result and contributes canonical JSON text to ordinary AML composition. An authored `<FollowUp>` sequence remains valid: AML asks for structured output only on the final authored turn. Use `evaluate(<Agent>...</Agent>, Result)` instead when component code needs the schema-inferred value.
+`<Agent schema={Result}>` validates that Agent's structured result and contributes canonical JSON text to ordinary AML composition. An authored `<FollowUp>` sequence remains valid: AML asks for structured output only on the final authored turn. Use `runtime.evaluate(<Agent>...</Agent>, { schema: Result })` (or `runtime.run(..., { schema: Result })`) at the root, or component-local `evaluate(<Agent>...</Agent>, Result)` inside a component, when TypeScript needs the schema-inferred value directly.
 
 `defineTool()` returns a typed callable. Calling it from an active AML function component validates through the same registered execution path used by Agents, but does not grant the Tool to an Agent or expose anything to a model and needs no surrounding Agent. The call inherits evaluation cancellation and tracing, runs in the AML host process even beneath `<Sandbox>`, and is joined before the component's enclosing resources clean up even when its Promise is not explicitly awaited. Pass the same Tool to `<Tool use={tool} />` only when a model should receive that capability.
 
@@ -116,16 +116,11 @@ The public factory names are `claudeAgent()`, `codexAgent()`, `copilotAgent()`, 
 
 ## Application observability
 
-Use `withTraceSpan(name, operation)` inside a function component to time application work that automatic component and
-primitive spans cannot isolate. AML owns correlation identities and closes spans on success, failure, and cancellation.
+Use `withTraceSpan(name, operation)` inside a function component to time application work that automatic component and primitive spans cannot isolate. AML owns correlation identities, prefers `Component.displayName` over `Component.name` in component spans, and closes spans on success, failure, and cancellation.
 
-`createTraceSummaryCollector()` derives content-free summaries from public trace events. Read them with `forRun(runId)`;
-there is deliberately no concurrency-ambiguous latest-run API. Provider usage remains optional provider-reported JSON,
-Agent cleanup outcomes have their own field, and trace-consumer failures continue through `AmlRuntime.onTraceError`. The
-collector does not rewrite evaluation status. AML does not infer model calls, costs, cache behavior, or missing token
-fields. Its `acpToolCalls` aggregate counts initial provider-reported ACP tool calls by exact capability name without
-retaining arguments, results, updates, prompts, or model text. Names do not portably identify a backend or MCP server.
-This is separate from `tools`, which measures declarative AML `<Tool>` execution spans; a routed call may appear in both.
+Call `runtime.run(tree, options)` to get `{ output, runId, summary }` directly (with optional `{ schema }` and per-call `{ trace }`), or attach `createTraceSummaryCollector()` for runtime-wide collection retrieved by explicit `runId`. Summaries include normalized provider-agnostic token totals (`usage` and `usageByModel` over `inputTokens`, `outputTokens`, `cachedReadTokens`, `cachedWriteTokens`, `thoughtTokens`, and `totalTokens`) alongside raw `providerUsage` JSON entries, Agent cleanup outcomes, and `acpToolCalls` counts by exact provider-reported capability name. AML never infers pricing, currency, or billing totals, and `tools` remains separate from `acpToolCalls`.
+
+Built-in sinks cover both local scripts and production log pipelines: `createConsoleTracer()` prints an indented terminal tree, `createJsonLogger()` emits flat single-line NDJSON for Grafana Loki / OpenObserve / Datadog, `createLineLogger()` writes straight single-line text logs, and `createTraceNormalizer()` exposes the shared semantic normalizer (filtering ACP wire noise, correlating tool calls by `toolCallId`, and parsing token usage). Every sink defaults to `captureContent: false` and routes sink errors to `AmlRuntime.onTraceError`.
 
 ## Coding agents
 
