@@ -363,8 +363,213 @@ describe("createJsonLogger() and createLineLogger()", () => {
       totalTokens: 65,
     })
     expect(
-      textLines.filter(line => line.includes("acp.prompt.completed") && line.includes("in=50 out=10 total=65"))
+      textLines.filter(line => line.includes("acp.prompt.completed") && line.includes("in=50 out=10 cached=5 total=65"))
     ).toHaveLength(2)
+  })
+
+  it("supports granular captureContent categories, tool input/output, and maxContentLength", async () => {
+    const normalizer = createTraceNormalizer({
+      captureContent: { messages: false, prompts: false, thoughts: true, tools: true },
+    })
+    const runId = "run-granular-1"
+    const events: AmlTraceEvent[] = [
+      {
+        attributes: { name: "inspector", provider: "opencode" },
+        kind: "agent",
+        name: "agent.session",
+        parentSpanId: "span-1",
+        runId,
+        sequence: 1,
+        spanId: "span-2",
+        timestamp: 1_000,
+        type: "span.start",
+      },
+      {
+        attributes: { model: "opencode/deepseek-v4.1-flash-free", sessionId: "s-1" },
+        name: "acp.session.created",
+        parentSpanId: "span-1",
+        runId,
+        sequence: 2,
+        spanId: "span-2",
+        timestamp: 1_005,
+        type: "event",
+      },
+      {
+        attributes: { index: 1, kind: "initial", prompt: "SECRET_PROMPT" },
+        kind: "agent",
+        name: "agent.turn",
+        parentSpanId: "span-2",
+        runId,
+        sequence: 3,
+        spanId: "span-3",
+        timestamp: 1_010,
+        type: "span.start",
+      },
+      {
+        attributes: {
+          sessionId: "s-1",
+          sessionUpdate: "agent_thought_chunk",
+          update: JSON.stringify({
+            content: { text: "THINKING_TRACE", type: "text" },
+            sessionUpdate: "agent_thought_chunk",
+          }),
+        },
+        name: "acp.session.update",
+        parentSpanId: "span-2",
+        runId,
+        sequence: 4,
+        spanId: "span-3",
+        timestamp: 1_020,
+        type: "event",
+      },
+      // OpenCode shell tool sends command in `title` on completion while omitting `name`
+      {
+        attributes: {
+          sessionId: "s-1",
+          sessionUpdate: "tool_call",
+          status: "in_progress",
+          toolCallId: "call-sh",
+          toolName: "shell",
+          update: JSON.stringify({
+            locations: [{ path: "/repo" }],
+            rawInput: { command: "curl -sI https://example.com" },
+            sessionUpdate: "tool_call",
+            status: "in_progress",
+            title: "shell",
+            toolCallId: "call-sh",
+          }),
+        },
+        name: "acp.session.update",
+        parentSpanId: "span-2",
+        runId,
+        sequence: 5,
+        spanId: "span-3",
+        timestamp: 1_030,
+        type: "event",
+      },
+      {
+        attributes: {
+          sessionId: "s-1",
+          sessionUpdate: "tool_call_update",
+          status: "completed",
+          toolCallId: "call-sh",
+          update: JSON.stringify({
+            content: [{ content: { text: "HTTP/2 200", type: "text" }, type: "content" }],
+            locations: [{ path: "/repo" }],
+            sessionUpdate: "tool_call_update",
+            status: "completed",
+            title: "curl -sI https://example.com",
+            toolCallId: "call-sh",
+          }),
+        },
+        name: "acp.session.update",
+        parentSpanId: "span-2",
+        runId,
+        sequence: 6,
+        spanId: "span-3",
+        timestamp: 1_150,
+        type: "event",
+      },
+      {
+        attributes: {
+          sessionId: "s-1",
+          sessionUpdate: "agent_message_chunk",
+          update: JSON.stringify({
+            content: { text: "HIDDEN_MESSAGE", type: "text" },
+            sessionUpdate: "agent_message_chunk",
+          }),
+        },
+        name: "acp.session.update",
+        parentSpanId: "span-2",
+        runId,
+        sequence: 7,
+        spanId: "span-3",
+        timestamp: 1_160,
+        type: "event",
+      },
+    ]
+
+    const normalized = events.flatMap(event => normalizer.ingest(event))
+    const serialized = JSON.stringify(normalized)
+
+    expect(serialized).not.toContain("SECRET_PROMPT")
+    expect(serialized).not.toContain("HIDDEN_MESSAGE")
+    expect(serialized).toContain("THINKING_TRACE")
+
+    const shellStart = normalized.find(item => item.event === "acp.tool.start")
+    const shellEnd = normalized.find(item => item.event === "acp.tool.end")
+
+    expect(shellStart).toMatchObject({
+      agent: "inspector",
+      input: '{"command":"curl -sI https://example.com"}',
+      model: "opencode/deepseek-v4.1-flash-free",
+      name: "shell",
+      target: "curl -sI https://example.com",
+    })
+    expect(shellEnd).toMatchObject({
+      agent: "inspector",
+      durationMs: 120,
+      model: "opencode/deepseek-v4.1-flash-free",
+      name: "shell",
+      output: "HTTP/2 200",
+      status: "ok",
+      target: "curl -sI https://example.com",
+    })
+
+    // Metadata-only correlation uses non-sensitive toolCallId + status
+    const metaLines: string[] = []
+    const metaLogger = createJsonLogger({ captureContent: false, write: line => metaLines.push(line) })
+    expect(metaLogger.captureContent).toBe(false)
+    metaLogger({
+      attributes: {
+        sessionId: "s-1",
+        sessionUpdate: "tool_call",
+        status: "in_progress",
+        toolCallId: "call-m",
+        toolName: "read",
+      },
+      name: "acp.session.update",
+      runId: "run-meta",
+      sequence: 1,
+      spanId: "span-1",
+      timestamp: 2_000,
+      type: "event",
+    })
+    metaLogger({
+      attributes: { sessionId: "s-1", sessionUpdate: "tool_call_update", status: "completed", toolCallId: "call-m" },
+      name: "acp.session.update",
+      runId: "run-meta",
+      sequence: 2,
+      spanId: "span-1",
+      timestamp: 2_045,
+      type: "event",
+    })
+    expect(metaLines.map(line => JSON.parse(line))).toMatchObject([
+      { event: "acp.tool.start", name: "read", toolCallId: "call-m" },
+      { durationMs: 45, event: "acp.tool.end", name: "read", status: "ok", toolCallId: "call-m" },
+    ])
+
+    // All-false object disables captureContent on the TraceSink
+    const silentLogger = createJsonLogger({
+      captureContent: { messages: false, prompts: false, thoughts: false, tools: false },
+    })
+    expect(silentLogger.captureContent).toBe(false)
+
+    // maxContentLength caps single-line text output cleanly
+    const cappedLines: string[] = []
+    const cappedLogger = createLineLogger({
+      captureContent: { messages: true },
+      maxContentLength: 20,
+      write: line => cappedLines.push(line),
+    })
+    await new AmlRuntime({
+      agentProvider: new DeterministicAgentProvider({
+        respond: () => ({ text: "012345678901234567890123456789" }),
+      }),
+      trace: cappedLogger,
+    }).evaluate(<Agent>prompt</Agent>)
+
+    expect(cappedLines.some(line => line.includes('content="01234567890123456..."'))).toBe(true)
   })
 
   it("isolates throwing and rejecting logger writers through onTraceError", async () => {
@@ -394,7 +599,9 @@ describe("createJsonLogger() and createLineLogger()", () => {
   })
 
   it("validates logger options synchronously", () => {
-    expect(() => createJsonLogger({ captureContent: "yes" as never })).toThrow("captureContent must be a boolean")
+    expect(() => createJsonLogger({ captureContent: "yes" as never })).toThrow("boolean or content options object")
+    expect(() => createJsonLogger({ captureContent: { bogus: true } as never })).toThrow('unknown option "bogus"')
+    expect(() => createJsonLogger({ maxContentLength: -1 })).toThrow("non-negative safe integer")
     expect(() => createJsonLogger({ fields: { bad: Number.NaN } })).toThrow("finite number")
     expect(() => createLineLogger({ write: 123 as never })).toThrow("write must be a function")
     expect(() => createTraceNormalizer({ includeComponents: 1 as never })).toThrow(

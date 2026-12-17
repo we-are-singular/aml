@@ -5,9 +5,49 @@ import { parseProviderUsage, type TraceTokenUsage } from "./trace-token-usage.js
 export type TraceLogLevel = "error" | "info"
 
 /**
+ * Fine-grained selection of sensitive content categories emitted by AML
+ * normalizers and loggers.
+ *
+ * Every category defaults to `false`. Enable only the categories approved for
+ * the target log destination.
+ */
+export interface TraceLoggerContentOptions {
+  /** Include assistant message output (`agent.message` and `agent.end` text). Defaults to `false`. */
+  readonly messages?: boolean
+
+  /** Include authored prompts and system instructions (`agent.turn.start`, `acp.prompt.submitted`, `system.end`). Defaults to `false`. */
+  readonly prompts?: boolean
+
+  /** Include model thinking or reasoning traces (`agent.thought`). Defaults to `false`. */
+  readonly thoughts?: boolean
+
+  /** Include Tool call inputs, extracted targets, and responses (both AML `<Tool>` and ACP tools). Defaults to `false`. */
+  readonly tools?: boolean
+}
+
+/** Resolved internal boolean policy for each sensitive content category. */
+export interface ResolvedTraceContentPolicy {
+  readonly anyEnabled: boolean
+  readonly messages: boolean
+  readonly prompts: boolean
+  readonly thoughts: boolean
+  readonly tools: boolean
+}
+
+/**
  * Configuration for {@link createTraceNormalizer}.
  */
 export interface TraceNormalizerOptions {
+  /**
+   * Controls which sensitive content categories are retained from content-bearing
+   * trace events.
+   *
+   * Defaults to `true` when calling `createTraceNormalizer()` directly so raw
+   * content already present on incoming events is preserved; pass `false` or a
+   * {@link TraceLoggerContentOptions} object to select specific categories.
+   */
+  readonly captureContent?: boolean | TraceLoggerContentOptions
+
   /**
    * Whether to retain JSX `component` and `include` wrapper spans.
    *
@@ -25,10 +65,13 @@ export interface TraceNormalizerOptions {
  * structured log indexing.
  */
 export interface NormalizedTraceEvent {
+  /** Diagnostic `<Agent name="...">` label attributed to this event, when set. */
+  readonly agent?: string
+
   /** Remaining scalar metadata associated with this event, when non-empty. */
   readonly attributes?: Readonly<Record<string, AmlTraceAttribute>>
 
-  /** Coalesced or captured text content; present only when the source trace captured content. */
+  /** Captured prompt, thought, or assistant message text; present only when enabled. */
   readonly content?: string
 
   /** Elapsed duration in milliseconds for completed spans and correlated ACP tool calls. */
@@ -39,6 +82,9 @@ export interface NormalizedTraceEvent {
 
   /** Low-cardinality semantic event identifier (for example `"agent.turn.end"` or `"acp.tool.end"`). */
   readonly event: string
+
+  /** Serialized Tool call input payload; present only when `tools` content capture is enabled. */
+  readonly input?: string
 
   /** ISO-8601 UTC timestamp derived from `timestamp`. */
   readonly isoTime: string
@@ -57,6 +103,9 @@ export interface NormalizedTraceEvent {
 
   /** Specific span, tool, or capability name (for example `"read"` or `"search_media"`). */
   readonly name: string
+
+  /** Tool response text or serialized output payload; present only when `tools` content capture is enabled. */
+  readonly output?: string
 
   /** Enclosing span identifier, when present. */
   readonly parentSpanId?: string
@@ -109,7 +158,7 @@ interface PendingToolCall {
   readonly startedAt: number
   toolName: string
   target?: string
-  hasInput: boolean
+  rawInput?: Readonly<Record<string, unknown>>
   startedEmitted: boolean
 }
 
@@ -123,6 +172,7 @@ interface PendingChunk {
 }
 
 interface SessionInfo {
+  readonly agent?: string
   readonly model?: string
   readonly provider?: string
 }
@@ -143,13 +193,13 @@ const DROPPED_ACP_UPDATES = new Set<string>([
 ])
 
 const TARGET_INPUT_KEYS = [
+  "command",
+  "cmd",
   "path",
   "filePath",
   "file_path",
   "url",
   "uri",
-  "command",
-  "cmd",
   "pattern",
   "query",
   "target",
@@ -159,6 +209,59 @@ const TARGET_INPUT_KEYS = [
 
 const MAX_TARGET_LENGTH = 160
 const MAX_ERROR_LENGTH = 300
+
+/**
+ * Validates and resolves a boolean or category-object `captureContent` option.
+ */
+export function resolveTraceContentPolicy(
+  value: boolean | TraceLoggerContentOptions | undefined,
+  defaultEnabled: boolean,
+  label: string
+): ResolvedTraceContentPolicy {
+  if (value === undefined) {
+    return Object.freeze({
+      anyEnabled: defaultEnabled,
+      messages: defaultEnabled,
+      prompts: defaultEnabled,
+      thoughts: defaultEnabled,
+      tools: defaultEnabled,
+    })
+  }
+
+  if (typeof value === "boolean") {
+    return Object.freeze({
+      anyEnabled: value,
+      messages: value,
+      prompts: value,
+      thoughts: value,
+      tools: value,
+    })
+  }
+
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError(`${label} captureContent must be a boolean or content options object`)
+  }
+
+  const allowedKeys = new Set(["messages", "prompts", "thoughts", "tools"])
+  for (const key of Object.keys(value)) {
+    if (!allowedKeys.has(key)) {
+      throw new TypeError(`${label} captureContent contains unknown option "${key}"`)
+    }
+  }
+
+  const messages = readOptionalBoolean(value.messages, `${label} captureContent.messages`)
+  const prompts = readOptionalBoolean(value.prompts, `${label} captureContent.prompts`)
+  const thoughts = readOptionalBoolean(value.thoughts, `${label} captureContent.thoughts`)
+  const tools = readOptionalBoolean(value.tools, `${label} captureContent.tools`)
+
+  return Object.freeze({
+    anyEnabled: messages || prompts || thoughts || tools,
+    messages,
+    prompts,
+    thoughts,
+    tools,
+  })
+}
 
 /**
  * Creates a stateful semantic trace normalizer safe for concurrent evaluations
@@ -173,6 +276,7 @@ export function createTraceNormalizer(options: TraceNormalizerOptions = {}): Tra
     throw new TypeError("createTraceNormalizer includeComponents must be a boolean")
   }
 
+  const contentPolicy = resolveTraceContentPolicy(options.captureContent, true, "createTraceNormalizer")
   const runs = new Map<string, RunState>()
 
   const getRun = (runId: string): RunState => {
@@ -198,12 +302,14 @@ export function createTraceNormalizer(options: TraceNormalizerOptions = {}): Tra
     const attribution = resolveAttribution(state, chunk.spanId, chunk.parentSpanId)
     const eventName = chunk.kind === "thought" ? "agent.thought" : "agent.message"
     return freezeEvent({
+      ...(attribution?.agent === undefined ? {} : { agent: attribution.agent }),
       content: chunk.text,
       event: eventName,
       isoTime: formatIso(chunk.timestamp),
       kind: "agent",
       level: "info",
       message: buildMessage(eventName, {
+        agent: attribution?.agent,
         model: attribution?.model,
         provider: attribution?.provider,
       }),
@@ -226,7 +332,7 @@ export function createTraceNormalizer(options: TraceNormalizerOptions = {}): Tra
       (event.attributes.sessionUpdate === "agent_thought_chunk" ||
         event.attributes.sessionUpdate === "agent_message_chunk")
     ) {
-      return absorbStreamChunk(state, event, event.attributes.sessionUpdate, flushRunChunk)
+      return absorbStreamChunk(state, event, event.attributes.sessionUpdate, contentPolicy, flushRunChunk)
     }
 
     const records: NormalizedTraceEvent[] = []
@@ -234,17 +340,17 @@ export function createTraceNormalizer(options: TraceNormalizerOptions = {}): Tra
     if (flushed !== undefined) records.push(flushed)
 
     if (event.type === "span.start") {
-      const converted = convertSpanStart(state, event, includeComponents)
+      const converted = convertSpanStart(state, event, includeComponents, contentPolicy)
       if (converted !== undefined) records.push(converted)
     } else if (event.type === "span.end") {
-      const converted = convertSpanEnd(state, event, includeComponents)
+      const converted = convertSpanEnd(state, event, includeComponents, contentPolicy)
       if (converted !== undefined) records.push(converted)
 
       if (event.kind === "evaluation") {
         runs.delete(event.runId)
       }
     } else {
-      const converted = convertPointEvent(state, event)
+      const converted = convertPointEvent(state, event, contentPolicy)
       for (const item of converted) records.push(item)
     }
 
@@ -274,9 +380,14 @@ function absorbStreamChunk(
   state: RunState,
   event: Extract<AmlTraceEvent, { readonly type: "event" }>,
   sessionUpdate: "agent_message_chunk" | "agent_thought_chunk",
+  contentPolicy: ResolvedTraceContentPolicy,
   flushRunChunk: (run: RunState) => NormalizedTraceEvent | undefined
 ): readonly NormalizedTraceEvent[] {
-  // Drop high-volume chunk markers when content capture is disabled.
+  const kind = sessionUpdate === "agent_thought_chunk" ? "thought" : "message"
+  if (kind === "thought" ? !contentPolicy.thoughts : !contentPolicy.messages) {
+    return Object.freeze([])
+  }
+
   const rawUpdate = event.attributes.update
   if (typeof rawUpdate !== "string" || rawUpdate.length === 0) {
     return Object.freeze([])
@@ -288,7 +399,6 @@ function absorbStreamChunk(
     return Object.freeze([])
   }
 
-  const kind = sessionUpdate === "agent_thought_chunk" ? "thought" : "message"
   if (
     state.pendingChunk !== undefined &&
     state.pendingChunk.kind === kind &&
@@ -314,16 +424,19 @@ function absorbStreamChunk(
 function convertSpanStart(
   state: RunState,
   event: Extract<AmlTraceEvent, { readonly type: "span.start" }>,
-  includeComponents: boolean
+  includeComponents: boolean,
+  contentPolicy: ResolvedTraceContentPolicy
 ): NormalizedTraceEvent | undefined {
   if (!includeComponents && (event.kind === "component" || event.kind === "include")) {
     return undefined
   }
 
   if (event.kind === "agent" && event.name === "agent.session") {
+    const agent = readStringAttr(event.attributes, "name")
     const provider = readStringAttr(event.attributes, "provider")
     const model = readStringAttr(event.attributes, "model")
     state.sessions.set(event.spanId, {
+      ...(agent === undefined ? {} : { agent }),
       ...(model === undefined ? {} : { model }),
       ...(provider === undefined ? {} : { provider }),
     })
@@ -333,35 +446,46 @@ function convertSpanStart(
 
   const eventName = spanEventName(event.kind, event.name, "start")
   const attribution = resolveAttribution(state, event.spanId, event.parentSpanId)
+  const agent = (event.kind === "agent" ? readStringAttr(event.attributes, "name") : undefined) ?? attribution?.agent
   const provider = readStringAttr(event.attributes, "provider") ?? attribution?.provider
   const model = readStringAttr(event.attributes, "model") ?? attribution?.model
   let target: string | undefined
+  let input: string | undefined
   let content: string | undefined
 
   if (event.kind === "tool") {
-    const rawInput = readStringAttr(event.attributes, "input")
+    const rawInput = contentPolicy.tools ? readStringAttr(event.attributes, "input") : undefined
     if (rawInput !== undefined) {
-      content = rawInput
+      input = rawInput
       const parsedInput = parseJsonObject(rawInput)
       target = parsedInput === undefined ? undefined : readTargetFromRecord(parsedInput)
       if (target !== undefined) state.activeToolTargets.set(event.spanId, target)
     }
   } else {
     target = readStringAttr(event.attributes, "path") ?? readStringAttr(event.attributes, "command")
-    content = readStringAttr(event.attributes, "prompt")
+    content = contentPolicy.prompts ? readStringAttr(event.attributes, "prompt") : undefined
   }
 
-  const attributes = filterAttributes(event.attributes, ["input", "model", "prompt", "provider"])
+  const attributes = filterAttributes(event.attributes, [
+    "input",
+    "model",
+    "prompt",
+    "provider",
+    ...(event.kind === "agent" ? ["name"] : []),
+  ])
   const ts = safeTimestamp(event.timestamp)
 
   return freezeEvent({
+    ...(agent === undefined ? {} : { agent }),
     ...(attributes === undefined ? {} : { attributes }),
     ...(content === undefined ? {} : { content }),
     event: eventName,
+    ...(input === undefined ? {} : { input }),
     isoTime: formatIso(ts),
     kind: event.kind,
     level: "info",
     message: buildMessage(eventName, {
+      agent,
       model,
       name: shouldIncludeNameInMessage(event.kind, event.name) ? event.name : undefined,
       provider,
@@ -381,7 +505,8 @@ function convertSpanStart(
 function convertSpanEnd(
   state: RunState,
   event: Extract<AmlTraceEvent, { readonly type: "span.end" }>,
-  includeComponents: boolean
+  includeComponents: boolean,
+  contentPolicy: ResolvedTraceContentPolicy
 ): NormalizedTraceEvent | undefined {
   if (!includeComponents && (event.kind === "component" || event.kind === "include")) {
     return undefined
@@ -390,6 +515,7 @@ function convertSpanEnd(
   const eventName = spanEventName(event.kind, event.name, "end")
   const attribution = resolveAttribution(state, event.spanId, event.parentSpanId)
   const parsedUsage = parseProviderUsage(event.attributes.usage)
+  const agent = (event.kind === "agent" ? readStringAttr(event.attributes, "name") : undefined) ?? attribution?.agent
   const provider = readStringAttr(event.attributes, "provider") ?? attribution?.provider
   const model = parsedUsage?.model ?? readStringAttr(event.attributes, "model") ?? attribution?.model
   const target =
@@ -402,10 +528,21 @@ function convertSpanEnd(
   }
 
   const level: TraceLogLevel = event.status === "error" ? "error" : "info"
-  const errorMessage = readStringAttr(event.attributes, "error.message")
+  const errorMessage = contentPolicy.anyEnabled ? readStringAttr(event.attributes, "error.message") : undefined
   const errorType = readStringAttr(event.attributes, "error.type")
   const error = event.status === "error" ? truncate(errorMessage ?? errorType ?? "error", MAX_ERROR_LENGTH) : undefined
-  const content = readStringAttr(event.attributes, "output") ?? readStringAttr(event.attributes, "content") ?? undefined
+  const durationMs = roundDurationMs(event.durationMs)
+
+  let output: string | undefined
+  let content: string | undefined
+  if (event.kind === "tool") {
+    output = contentPolicy.tools ? readStringAttr(event.attributes, "output") : undefined
+  } else if (event.kind === "system") {
+    content = contentPolicy.prompts ? readStringAttr(event.attributes, "content") : undefined
+  } else if (event.kind === "agent") {
+    content = contentPolicy.messages ? readStringAttr(event.attributes, "output") : undefined
+  }
+
   const attributes = filterAttributes(event.attributes, [
     "content",
     "error.message",
@@ -415,20 +552,23 @@ function convertSpanEnd(
     "provider",
     "system",
     "usage",
+    ...(event.kind === "agent" ? ["name"] : []),
   ])
   const ts = safeTimestamp(event.timestamp)
 
   return freezeEvent({
+    ...(agent === undefined ? {} : { agent }),
     ...(attributes === undefined ? {} : { attributes }),
     ...(content === undefined ? {} : { content }),
-    durationMs: event.durationMs,
+    durationMs,
     ...(error === undefined ? {} : { error }),
     event: eventName,
     isoTime: formatIso(ts),
     kind: event.kind,
     level,
     message: buildMessage(eventName, {
-      durationMs: event.durationMs,
+      agent,
+      durationMs,
       error,
       model,
       name: shouldIncludeNameInMessage(event.kind, event.name) ? event.name : undefined,
@@ -439,6 +579,7 @@ function convertSpanEnd(
     }),
     ...(model === undefined ? {} : { model }),
     name: event.name,
+    ...(output === undefined ? {} : { output }),
     ...(event.parentSpanId === undefined ? {} : { parentSpanId: event.parentSpanId }),
     ...(provider === undefined ? {} : { provider }),
     runId: event.runId,
@@ -452,12 +593,24 @@ function convertSpanEnd(
 
 function convertPointEvent(
   state: RunState,
-  event: Extract<AmlTraceEvent, { readonly type: "event" }>
+  event: Extract<AmlTraceEvent, { readonly type: "event" }>,
+  contentPolicy: ResolvedTraceContentPolicy
 ): readonly NormalizedTraceEvent[] {
   const ts = safeTimestamp(event.timestamp)
 
   if (event.name === "acp.session.update") {
-    return convertAcpSessionUpdate(state, event, ts)
+    return convertAcpSessionUpdate(state, event, ts, contentPolicy)
+  }
+
+  if (event.name === "acp.session.created") {
+    const activeModel = readStringAttr(event.attributes, "model")
+    if (activeModel !== undefined) {
+      const existing = state.sessions.get(event.spanId)
+      state.sessions.set(event.spanId, {
+        ...existing,
+        model: activeModel,
+      })
+    }
   }
 
   const attribution = resolveAttribution(state, event.spanId, event.parentSpanId)
@@ -469,12 +622,14 @@ function convertPointEvent(
     const attributes = filterAttributes(event.attributes, ["usage"])
     return [
       freezeEvent({
+        ...(attribution?.agent === undefined ? {} : { agent: attribution.agent }),
         ...(attributes === undefined ? {} : { attributes }),
         event: "acp.prompt.completed",
         isoTime: formatIso(ts),
         kind: "acp",
         level: "info",
         message: buildMessage("acp.prompt.completed", {
+          agent: attribution?.agent,
           model,
           provider: attribution?.provider,
           target: stopReason,
@@ -493,10 +648,11 @@ function convertPointEvent(
   }
 
   if (event.name === "acp.session.prompt.submitted") {
-    const content = readStringAttr(event.attributes, "prompt")
+    const content = contentPolicy.prompts ? readStringAttr(event.attributes, "prompt") : undefined
     const attributes = filterAttributes(event.attributes, ["prompt"])
     return [
       freezeEvent({
+        ...(attribution?.agent === undefined ? {} : { agent: attribution.agent }),
         ...(attributes === undefined ? {} : { attributes }),
         ...(content === undefined ? {} : { content }),
         event: "acp.prompt.submitted",
@@ -504,6 +660,7 @@ function convertPointEvent(
         kind: "acp",
         level: "info",
         message: buildMessage("acp.prompt.submitted", {
+          agent: attribution?.agent,
           model: attribution?.model,
           provider: attribution?.provider,
         }),
@@ -518,28 +675,92 @@ function convertPointEvent(
     ]
   }
 
+  if (event.name === "sandbox.process") {
+    const processState = readStringAttr(event.attributes, "state")
+    const exitCode = typeof event.attributes.exitCode === "number" ? event.attributes.exitCode : undefined
+    const command = contentPolicy.tools ? readStringAttr(event.attributes, "command") : undefined
+    const attributes = filterAttributes(event.attributes, contentPolicy.tools ? [] : ["command"])
+    const extraMeta = [
+      ...(processState === undefined ? [] : [`state=${processState}`]),
+      ...(exitCode === undefined ? [] : [`exit=${exitCode}`]),
+    ]
+    return [
+      freezeEvent({
+        ...(attribution?.agent === undefined ? {} : { agent: attribution.agent }),
+        ...(attributes === undefined ? {} : { attributes }),
+        event: "sandbox.process",
+        isoTime: formatIso(ts),
+        kind: "sandbox",
+        level: processState === "wait_failed" ? "error" : "info",
+        message: buildMessage("sandbox.process", {
+          agent: attribution?.agent,
+          extra: extraMeta,
+          model: attribution?.model,
+          provider: attribution?.provider,
+          target: command,
+        }),
+        ...(attribution?.model === undefined ? {} : { model: attribution.model }),
+        name: "sandbox.process",
+        ...(event.parentSpanId === undefined ? {} : { parentSpanId: event.parentSpanId }),
+        ...(attribution?.provider === undefined ? {} : { provider: attribution.provider }),
+        runId: event.runId,
+        spanId: event.spanId,
+        ...(command === undefined ? {} : { target: command }),
+        timestamp: ts,
+      }),
+    ]
+  }
+
+  if (event.name === "agent.output") {
+    const outputStatus = readStringAttr(event.attributes, "status")
+    const attributes = filterAttributes(event.attributes, [])
+    return [
+      freezeEvent({
+        ...(attribution?.agent === undefined ? {} : { agent: attribution.agent }),
+        ...(attributes === undefined ? {} : { attributes }),
+        event: "agent.output",
+        isoTime: formatIso(ts),
+        kind: "agent",
+        level: "info",
+        message: buildMessage("agent.output", {
+          agent: attribution?.agent,
+          extra: outputStatus === undefined ? [] : [`status=${outputStatus}`],
+          model: attribution?.model,
+          provider: attribution?.provider,
+        }),
+        ...(attribution?.model === undefined ? {} : { model: attribution.model }),
+        name: "agent.output",
+        ...(event.parentSpanId === undefined ? {} : { parentSpanId: event.parentSpanId }),
+        ...(attribution?.provider === undefined ? {} : { provider: attribution.provider }),
+        runId: event.runId,
+        spanId: event.spanId,
+        timestamp: ts,
+      }),
+    ]
+  }
+
   const kind: AmlTraceSpanKind | "acp" = event.name.startsWith("acp.")
     ? "acp"
-    : event.name.startsWith("sandbox.")
-      ? "sandbox"
-      : event.name.startsWith("loop.")
-        ? "loop"
-        : event.name === "capability.tool"
-          ? "tool"
-          : event.name === "capability.skill"
-            ? "skill"
-            : "agent"
-  const target = readStringAttr(event.attributes, "command") ?? readStringAttr(event.attributes, "name")
-  const attributes = filterAttributes(event.attributes, [])
+    : event.name.startsWith("loop.")
+      ? "loop"
+      : event.name === "capability.tool"
+        ? "tool"
+        : event.name === "capability.skill"
+          ? "skill"
+          : "agent"
+  const target = readStringAttr(event.attributes, "name")
+  const attributes = filterAttributes(event.attributes, event.name === "acp.session.created" ? ["model"] : [])
 
   return [
     freezeEvent({
+      ...(attribution?.agent === undefined ? {} : { agent: attribution.agent }),
       ...(attributes === undefined ? {} : { attributes }),
       event: event.name,
       isoTime: formatIso(ts),
       kind,
       level: "info",
       message: buildMessage(event.name, {
+        agent: attribution?.agent,
         model: attribution?.model,
         provider: attribution?.provider,
         target,
@@ -559,7 +780,8 @@ function convertPointEvent(
 function convertAcpSessionUpdate(
   state: RunState,
   event: Extract<AmlTraceEvent, { readonly type: "event" }>,
-  ts: number
+  ts: number,
+  contentPolicy: ResolvedTraceContentPolicy
 ): readonly NormalizedTraceEvent[] {
   const sessionUpdate = readStringAttr(event.attributes, "sessionUpdate") ?? ""
   if (DROPPED_ACP_UPDATES.has(sessionUpdate)) {
@@ -567,16 +789,17 @@ function convertAcpSessionUpdate(
   }
 
   if (sessionUpdate === "tool_call" || sessionUpdate === "tool_call_update") {
-    return convertAcpToolCall(state, event, sessionUpdate, ts)
+    return convertAcpToolCall(state, event, sessionUpdate, ts, contentPolicy)
   }
 
   const attribution = resolveAttribution(state, event.spanId, event.parentSpanId)
-  const content = readStringAttr(event.attributes, "update")
+  const content = contentPolicy.messages ? readStringAttr(event.attributes, "update") : undefined
   const attributes = filterAttributes(event.attributes, ["sessionUpdate", "update"])
   const eventName = sessionUpdate.length > 0 ? `acp.${sessionUpdate}` : "acp.session.update"
 
   return [
     freezeEvent({
+      ...(attribution?.agent === undefined ? {} : { agent: attribution.agent }),
       ...(attributes === undefined ? {} : { attributes }),
       ...(content === undefined ? {} : { content }),
       event: eventName,
@@ -584,6 +807,7 @@ function convertAcpSessionUpdate(
       kind: "acp",
       level: "info",
       message: buildMessage(eventName, {
+        agent: attribution?.agent,
         model: attribution?.model,
         provider: attribution?.provider,
       }),
@@ -602,23 +826,94 @@ function convertAcpToolCall(
   state: RunState,
   event: Extract<AmlTraceEvent, { readonly type: "event" }>,
   sessionUpdate: "tool_call" | "tool_call_update",
-  ts: number
+  ts: number,
+  contentPolicy: ResolvedTraceContentPolicy
 ): readonly NormalizedTraceEvent[] {
   const attribution = resolveAttribution(state, event.spanId, event.parentSpanId)
-  const rawUpdate = readStringAttr(event.attributes, "update")
+  const rawUpdate = contentPolicy.tools ? readStringAttr(event.attributes, "update") : undefined
   const parsed = rawUpdate === undefined ? undefined : parseJsonObject(rawUpdate)
 
+  const callId = readNonEmptyString(parsed?.toolCallId) ?? readStringAttr(event.attributes, "toolCallId")
+  const status = readNonEmptyString(parsed?.status) ?? readStringAttr(event.attributes, "status")
+  const existing = callId === undefined ? undefined : state.pendingToolCalls.get(callId)
+
+  // Preserve the initial tool name over completion titles (e.g. OpenCode sets
+  // `title` to the shell command on `tool_call_update` while omitting `name`).
+  const toolName =
+    readNonEmptyString(parsed?.toolName) ??
+    readNonEmptyString(parsed?.name) ??
+    readStringAttr(event.attributes, "toolName") ??
+    existing?.toolName ??
+    readNonEmptyString(parsed?.kind) ??
+    readNonEmptyString(parsed?.title) ??
+    "tool"
+
+  // Without tool content capture, correlate lifecycle using metadata-only
+  // `toolCallId` and `status` without exposing targets, inputs, or outputs.
   if (parsed === undefined) {
-    // Metadata-only traces only have enough information on the initial tool_call.
-    if (sessionUpdate !== "tool_call") return []
-    const toolName = readStringAttr(event.attributes, "toolName") ?? "tool"
+    const isTerminal = status === "completed" || status === "failed"
+    if (isTerminal) {
+      const startedAt = existing?.startedAt ?? ts
+      const durationMs = roundDurationMs(Math.max(0, ts - startedAt))
+      if (callId !== undefined) state.pendingToolCalls.delete(callId)
+      const outcome: "error" | "ok" = status === "failed" ? "error" : "ok"
+
+      return [
+        freezeEvent({
+          ...(attribution?.agent === undefined ? {} : { agent: attribution.agent }),
+          durationMs,
+          ...(outcome === "error" ? { error: "failed" } : {}),
+          event: "acp.tool.end",
+          isoTime: formatIso(ts),
+          kind: "acp",
+          level: outcome === "error" ? "error" : "info",
+          message: buildMessage("acp.tool.end", {
+            agent: attribution?.agent,
+            durationMs,
+            model: attribution?.model,
+            name: toolName,
+            provider: attribution?.provider,
+            status: outcome,
+          }),
+          ...(attribution?.model === undefined ? {} : { model: attribution.model }),
+          name: toolName,
+          ...(event.parentSpanId === undefined ? {} : { parentSpanId: event.parentSpanId }),
+          ...(attribution?.provider === undefined ? {} : { provider: attribution.provider }),
+          runId: event.runId,
+          spanId: event.spanId,
+          status: outcome,
+          timestamp: ts,
+          ...(callId === undefined ? {} : { toolCallId: callId }),
+        }),
+      ]
+    }
+
+    if (sessionUpdate !== "tool_call" && existing?.startedEmitted === true) {
+      return []
+    }
+
+    if (callId !== undefined) {
+      if (existing?.startedEmitted) return []
+      state.pendingToolCalls.set(callId, {
+        ...(event.parentSpanId === undefined ? {} : { parentSpanId: event.parentSpanId }),
+        spanId: event.spanId,
+        startedAt: existing?.startedAt ?? ts,
+        startedEmitted: true,
+        toolName,
+      })
+    } else if (sessionUpdate !== "tool_call") {
+      return []
+    }
+
     return [
       freezeEvent({
+        ...(attribution?.agent === undefined ? {} : { agent: attribution.agent }),
         event: "acp.tool.start",
         isoTime: formatIso(ts),
         kind: "acp",
         level: "info",
         message: buildMessage("acp.tool.start", {
+          agent: attribution?.agent,
           model: attribution?.model,
           name: toolName,
           provider: attribution?.provider,
@@ -630,28 +925,19 @@ function convertAcpToolCall(
         runId: event.runId,
         spanId: event.spanId,
         timestamp: ts,
+        ...(callId === undefined ? {} : { toolCallId: callId }),
       }),
     ]
   }
 
-  const callId = readNonEmptyString(parsed.toolCallId)
-  const status = readNonEmptyString(parsed.status)
-  const existing = callId === undefined ? undefined : state.pendingToolCalls.get(callId)
-  const detectedName =
-    readNonEmptyString(parsed.toolName) ??
-    readNonEmptyString(parsed.name) ??
-    readNonEmptyString(parsed.title) ??
-    readNonEmptyString(parsed.kind) ??
-    readStringAttr(event.attributes, "toolName")
-  const toolName = detectedName ?? existing?.toolName ?? "tool"
   const detectedTarget = extractAcpTarget(parsed, toolName)
   const target = detectedTarget ?? existing?.target
-  const hasPayloadInput = isRecord(parsed.rawInput) && Object.keys(parsed.rawInput).length > 0
+  const rawInputObject =
+    isRecord(parsed.rawInput) && Object.keys(parsed.rawInput).length > 0 ? parsed.rawInput : undefined
   const isTerminal = status === "completed" || status === "failed"
 
   if (!isTerminal) {
     const pending: PendingToolCall = existing ?? {
-      hasInput: false,
       ...(event.parentSpanId === undefined ? {} : { parentSpanId: event.parentSpanId }),
       spanId: event.spanId,
       startedAt: ts,
@@ -660,24 +946,31 @@ function convertAcpToolCall(
     }
     pending.toolName = toolName
     if (target !== undefined) pending.target = target
-    if (hasPayloadInput) pending.hasInput = true
+    if (rawInputObject !== undefined) pending.rawInput = rawInputObject
     if (callId !== undefined) state.pendingToolCalls.set(callId, pending)
 
     // OpenCode sends an initial `pending` update with empty `rawInput: {}` and
     // `locations: []`, followed by `in_progress` carrying the real path/command.
     // Defer emitting `acp.tool.start` until target or input is available.
-    if (pending.startedEmitted || (status === "pending" && pending.target === undefined && !pending.hasInput)) {
+    if (
+      pending.startedEmitted ||
+      (status === "pending" && pending.target === undefined && pending.rawInput === undefined)
+    ) {
       return []
     }
 
     pending.startedEmitted = true
+    const input = pending.rawInput === undefined ? undefined : JSON.stringify(pending.rawInput)
     return [
       freezeEvent({
+        ...(attribution?.agent === undefined ? {} : { agent: attribution.agent }),
         event: "acp.tool.start",
+        ...(input === undefined ? {} : { input }),
         isoTime: formatIso(ts),
         kind: "acp",
         level: "info",
         message: buildMessage("acp.tool.start", {
+          agent: attribution?.agent,
           model: attribution?.model,
           name: pending.toolName,
           provider: attribution?.provider,
@@ -697,7 +990,7 @@ function convertAcpToolCall(
   }
 
   const startedAt = existing?.startedAt ?? ts
-  const durationMs = Math.max(0, ts - startedAt)
+  const durationMs = roundDurationMs(Math.max(0, ts - startedAt))
   if (callId !== undefined) state.pendingToolCalls.delete(callId)
 
   const outputText = extractAcpContentText(parsed.content)
@@ -706,22 +999,34 @@ function convertAcpToolCall(
       readNonEmptyString(parsed.rawOutput.errorMessage) ??
       readNonEmptyString(parsed.rawOutput.message))
     : undefined
+  const output =
+    outputText ??
+    rawOutputError ??
+    (isRecord(parsed.rawOutput) && Object.keys(parsed.rawOutput).length > 0
+      ? JSON.stringify(parsed.rawOutput)
+      : undefined)
   const error =
     status === "failed"
       ? truncate(rawOutputError ?? outputText?.split("\n")[0] ?? "failed", MAX_ERROR_LENGTH)
       : undefined
   const outcome: "error" | "ok" = status === "failed" ? "error" : "ok"
+  const finalInput =
+    !existing?.startedEmitted && (rawInputObject ?? existing?.rawInput) !== undefined
+      ? JSON.stringify(rawInputObject ?? existing?.rawInput)
+      : undefined
 
   return [
     freezeEvent({
-      ...(outputText === undefined ? {} : { content: outputText }),
+      ...(attribution?.agent === undefined ? {} : { agent: attribution.agent }),
       durationMs,
       ...(error === undefined ? {} : { error }),
       event: "acp.tool.end",
+      ...(finalInput === undefined ? {} : { input: finalInput }),
       isoTime: formatIso(ts),
       kind: "acp",
       level: outcome === "error" ? "error" : "info",
       message: buildMessage("acp.tool.end", {
+        agent: attribution?.agent,
         durationMs,
         error,
         model: attribution?.model,
@@ -732,6 +1037,7 @@ function convertAcpToolCall(
       }),
       ...(attribution?.model === undefined ? {} : { model: attribution.model }),
       name: toolName,
+      ...(output === undefined ? {} : { output }),
       ...(event.parentSpanId === undefined ? {} : { parentSpanId: event.parentSpanId }),
       ...(attribution?.provider === undefined ? {} : { provider: attribution.provider }),
       runId: event.runId,
@@ -778,8 +1084,10 @@ function shouldIncludeNameInMessage(kind: AmlTraceSpanKind, name: string): boole
 function buildMessage(
   eventName: string,
   parts: {
+    readonly agent?: string | undefined
     readonly durationMs?: number | undefined
     readonly error?: string | undefined
+    readonly extra?: readonly string[] | undefined
     readonly model?: string | undefined
     readonly name?: string | undefined
     readonly provider?: string | undefined
@@ -790,9 +1098,11 @@ function buildMessage(
 ): string {
   const tokens: string[] = [eventName]
   if (parts.name !== undefined) tokens.push(parts.name)
-  if (parts.target !== undefined) tokens.push(flattenWhitespace(parts.target))
-  if (parts.provider !== undefined) tokens.push(`provider=${parts.provider}`)
-  if (parts.model !== undefined) tokens.push(`model=${parts.model}`)
+  if (parts.target !== undefined) tokens.push(formatInlineValue(flattenWhitespace(parts.target)))
+  if (parts.agent !== undefined) tokens.push(`agent=${formatInlineValue(parts.agent)}`)
+  if (parts.provider !== undefined) tokens.push(`provider=${formatInlineValue(parts.provider)}`)
+  if (parts.model !== undefined) tokens.push(`model=${formatInlineValue(parts.model)}`)
+  if (parts.extra !== undefined) tokens.push(...parts.extra)
   if (parts.status !== undefined) tokens.push(`status=${parts.status}`)
   if (parts.durationMs !== undefined) {
     tokens.push(
@@ -800,13 +1110,34 @@ function buildMessage(
     )
   }
   if (parts.usage !== undefined) {
-    tokens.push(`in=${parts.usage.inputTokens}`, `out=${parts.usage.outputTokens}`, `total=${parts.usage.totalTokens}`)
+    tokens.push(`in=${parts.usage.inputTokens}`, `out=${parts.usage.outputTokens}`)
+    if (parts.usage.cachedReadTokens > 0) {
+      tokens.push(`cached=${parts.usage.cachedReadTokens}`)
+    }
+    tokens.push(`total=${parts.usage.totalTokens}`)
   }
   if (parts.error !== undefined) tokens.push(`error=${JSON.stringify(flattenWhitespace(parts.error))}`)
   return tokens.join(" ")
 }
 
 function extractAcpTarget(update: Readonly<Record<string, unknown>>, toolName: string): string | undefined {
+  // Prefer explicit `rawInput` command/path/url/pattern first so shell tools
+  // report the command rather than a generic working-directory location.
+  if (isRecord(update.rawInput)) {
+    const fromInput = readTargetFromRecord(update.rawInput)
+    if (fromInput !== undefined) return fromInput
+  }
+
+  // For shell/bash/execute tools, a non-generic title often holds the command.
+  const title = readNonEmptyString(update.title)
+  const nonGenericTitle =
+    title !== undefined && title.toLowerCase() !== toolName.toLowerCase()
+      ? truncate(flattenWhitespace(title), MAX_TARGET_LENGTH)
+      : undefined
+  if (nonGenericTitle !== undefined && (toolName === "shell" || toolName === "bash")) {
+    return nonGenericTitle
+  }
+
   if (Array.isArray(update.locations)) {
     const paths: string[] = []
     for (const location of update.locations) {
@@ -820,17 +1151,7 @@ function extractAcpTarget(update: Readonly<Record<string, unknown>>, toolName: s
     }
   }
 
-  if (isRecord(update.rawInput)) {
-    const target = readTargetFromRecord(update.rawInput)
-    if (target !== undefined) return target
-  }
-
-  const title = readNonEmptyString(update.title)
-  if (title !== undefined && title.toLowerCase() !== toolName.toLowerCase()) {
-    return truncate(flattenWhitespace(title), MAX_TARGET_LENGTH)
-  }
-
-  return undefined
+  return nonGenericTitle
 }
 
 function readTargetFromRecord(record: Readonly<Record<string, unknown>>): string | undefined {
@@ -895,6 +1216,14 @@ function parseJsonObject(raw: string): Readonly<Record<string, unknown>> | undef
   }
 }
 
+function readOptionalBoolean(value: unknown, label: string): boolean {
+  if (value === undefined) return false
+  if (typeof value !== "boolean") {
+    throw new TypeError(`${label} must be a boolean`)
+  }
+  return value
+}
+
 function readStringAttr(attributes: Readonly<Record<string, AmlTraceAttribute>>, key: string): string | undefined {
   return readNonEmptyString(attributes[key])
 }
@@ -913,12 +1242,20 @@ function safeTimestamp(value: number): number {
   return Number.isFinite(value) ? value : Date.now()
 }
 
+function roundDurationMs(durationMs: number): number {
+  return Math.round(Math.max(0, durationMs) * 100) / 100
+}
+
 function formatIso(timestamp: number): string {
   return new Date(timestamp).toISOString()
 }
 
 function flattenWhitespace(value: string): string {
   return value.replaceAll(/\s+/gu, " ").trim()
+}
+
+function formatInlineValue(value: string): string {
+  return /[\s"=]/u.test(value) ? JSON.stringify(value) : value
 }
 
 function truncate(value: string, maxLength: number): string {

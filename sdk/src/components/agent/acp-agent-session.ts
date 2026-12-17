@@ -144,8 +144,15 @@ export async function openAcpSession(input: Readonly<AcpSessionOpenInput>): Prom
         mcpServers: [...(input.mcpServers ?? [])],
       })
       .start({ cancellationSignal: input.signal })
-    observability.event(sessionTrace, "acp.session.created", { sessionId: session.sessionId })
-    await configureSession(connection, session, input.configuration ?? [], input.signal)
+    const availableOptions = await configureSession(connection, session, input.configuration ?? [], input.signal)
+    const activeModel = resolveSessionModel(availableOptions)
+    observability.event(sessionTrace, "acp.session.created", {
+      ...(activeModel === undefined ? {} : { model: activeModel }),
+      sessionId: session.sessionId,
+    })
+    if (activeModel !== undefined) {
+      observability.addSpanEndAttributes(sessionTrace, { model: activeModel })
+    }
     return new AcpProviderSession({
       connection,
       initialPromptPrefix: input.initialPromptPrefix,
@@ -366,6 +373,17 @@ export async function runAcpPromptResponse(
     let message = await session.nextUpdate()
 
     while (message.kind !== "stop") {
+      const isToolUpdate =
+        message.update.sessionUpdate === "tool_call" || message.update.sessionUpdate === "tool_call_update"
+      const toolCallId =
+        isToolUpdate && "toolCallId" in message.update && typeof message.update.toolCallId === "string"
+          ? message.update.toolCallId
+          : undefined
+      const toolStatus =
+        isToolUpdate && "status" in message.update && typeof message.update.status === "string"
+          ? message.update.status
+          : undefined
+
       observability.event(
         trace,
         "acp.session.update",
@@ -375,6 +393,8 @@ export async function runAcpPromptResponse(
           ...(message.update.sessionUpdate === "tool_call" && typeof message.update.name === "string"
             ? { toolName: message.update.name }
             : {}),
+          ...(toolCallId === undefined ? {} : { toolCallId }),
+          ...(toolStatus === undefined ? {} : { status: toolStatus }),
         },
         observability.sensitiveAttribute("update", message.update)
       )
@@ -444,7 +464,7 @@ async function configureSession(
   session: ActiveSession,
   requested: readonly AcpSessionConfiguration[],
   signal: AbortSignal
-): Promise<void> {
+): Promise<readonly SessionConfigOption[]> {
   let available = session.newSessionResponse.configOptions ?? []
 
   for (const configuration of requested) {
@@ -478,6 +498,15 @@ async function configureSession(
       throw new Error(`ACP session configuration "${option.id}" did not apply value "${configuration.value}"`)
     }
   }
+
+  return available
+}
+
+function resolveSessionModel(options: readonly SessionConfigOption[]): string | undefined {
+  const option = options.find(candidate => candidate.id === "model" || candidate.category === "model")
+  return option !== undefined && typeof option.currentValue === "string" && option.currentValue.length > 0
+    ? option.currentValue
+    : undefined
 }
 
 function validateSessionConfigurationValue(option: SessionConfigOption, value: boolean | string): void {

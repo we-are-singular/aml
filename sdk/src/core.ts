@@ -179,6 +179,7 @@ export {
   createTraceNormalizer,
   type NormalizedTraceEvent,
   type TraceLogLevel,
+  type TraceLoggerContentOptions,
   type TraceNormalizer,
   type TraceNormalizerOptions,
 } from "./observability/create-trace-normalizer.js"

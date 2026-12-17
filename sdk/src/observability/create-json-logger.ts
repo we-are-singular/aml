@@ -1,4 +1,9 @@
-import { createTraceNormalizer, type NormalizedTraceEvent } from "./create-trace-normalizer.js"
+import {
+  createTraceNormalizer,
+  resolveTraceContentPolicy,
+  type NormalizedTraceEvent,
+  type TraceLoggerContentOptions,
+} from "./create-trace-normalizer.js"
 import type { AmlTraceEvent } from "./trace-event.js"
 import type { TraceSink } from "./trace-sink.js"
 
@@ -12,13 +17,13 @@ export type TraceLoggerFields = Readonly<Record<string, boolean | number | strin
  */
 export interface JsonLoggerOptions {
   /**
-   * Whether trace attributes may include prompts, output, error messages, and
-   * other fields explicitly marked sensitive by AML.
+   * Controls sensitive content capture for this logger.
    *
-   * Defaults to `false`. Enable only when the log destination is approved to
-   * retain model-facing or application content.
+   * Defaults to `false`. Pass `true` to capture all supported content
+   * categories, or pass a {@link TraceLoggerContentOptions} object to enable
+   * specific categories (`prompts`, `thoughts`, `messages`, `tools`) independently.
    */
-  readonly captureContent?: boolean
+  readonly captureContent?: boolean | TraceLoggerContentOptions
 
   /**
    * Static scalar fields merged onto every emitted JSON log object (for example
@@ -37,6 +42,15 @@ export interface JsonLoggerOptions {
   readonly includeComponents?: boolean
 
   /**
+   * Maximum character length for captured `content`, `input`, and `output`
+   * fields before truncating with `...`.
+   *
+   * Defaults to `0` (unlimited) so structured log backends receive full
+   * payloads unless explicitly bounded. Must be a non-negative safe integer.
+   */
+  readonly maxContentLength?: number
+
+  /**
    * Writes one already-serialized JSON line.
    *
    * Defaults to `console.log`. A returned promise is observed through the
@@ -51,19 +65,17 @@ export interface JsonLoggerOptions {
  *
  * Each normalized execution event is emitted as one flat, single-line JSON
  * object with `timestamp`, `level`, `event`, `message`, `runId`, and `spanId`
- * plus duration, provider, model, target, token usage, and error fields.
+ * plus duration, agent, provider, model, target, token usage, tool input/output,
+ * and error fields.
  *
  * @param options Content policy, static context fields, filtering, and writer.
  */
 export function createJsonLogger(options: JsonLoggerOptions = {}): TraceSink {
-  const captureContent = options.captureContent ?? false
+  const contentPolicy = resolveTraceContentPolicy(options.captureContent, false, "createJsonLogger")
   const includeComponents = options.includeComponents ?? false
+  const maxContentLength = captureMaxContentLength(options.maxContentLength, 0, "createJsonLogger")
   const write = options.write ?? ((line: string) => console.log(line))
   const fields = captureLoggerFields(options.fields, "createJsonLogger")
-
-  if (typeof captureContent !== "boolean") {
-    throw new TypeError("createJsonLogger captureContent must be a boolean")
-  }
 
   if (typeof includeComponents !== "boolean") {
     throw new TypeError("createJsonLogger includeComponents must be a boolean")
@@ -73,13 +85,16 @@ export function createJsonLogger(options: JsonLoggerOptions = {}): TraceSink {
     throw new TypeError("createJsonLogger write must be a function")
   }
 
-  const normalizer = createTraceNormalizer({ includeComponents })
+  const normalizer = createTraceNormalizer({
+    captureContent: options.captureContent ?? false,
+    includeComponents,
+  })
   const sink = ((event: AmlTraceEvent) => {
     const records = normalizer.ingest(event)
     if (records.length === 0) return
 
     return emitLines(
-      records.map(record => JSON.stringify(serializeJsonRecord(record, fields))),
+      records.map(record => JSON.stringify(serializeJsonRecord(record, fields, maxContentLength))),
       write
     )
   }) as TraceSink
@@ -87,7 +102,7 @@ export function createJsonLogger(options: JsonLoggerOptions = {}): TraceSink {
   Object.defineProperty(sink, "captureContent", {
     configurable: false,
     enumerable: true,
-    value: captureContent,
+    value: contentPolicy.anyEnabled,
     writable: false,
   })
 
@@ -96,8 +111,13 @@ export function createJsonLogger(options: JsonLoggerOptions = {}): TraceSink {
 
 function serializeJsonRecord(
   record: NormalizedTraceEvent,
-  fields: TraceLoggerFields
+  fields: TraceLoggerFields,
+  maxContentLength: number
 ): Readonly<Record<string, unknown>> {
+  const content = record.content === undefined ? undefined : boundContent(record.content, maxContentLength)
+  const input = record.input === undefined ? undefined : boundContent(record.input, maxContentLength)
+  const output = record.output === undefined ? undefined : boundContent(record.output, maxContentLength)
+
   return {
     ...fields,
     timestamp: record.isoTime,
@@ -109,6 +129,7 @@ function serializeJsonRecord(
     ...(record.parentSpanId === undefined ? {} : { parentSpanId: record.parentSpanId }),
     kind: record.kind,
     name: record.name,
+    ...(record.agent === undefined ? {} : { agent: record.agent }),
     ...(record.status === undefined ? {} : { status: record.status }),
     ...(record.durationMs === undefined ? {} : { durationMs: record.durationMs }),
     ...(record.provider === undefined ? {} : { provider: record.provider }),
@@ -117,7 +138,9 @@ function serializeJsonRecord(
     ...(record.toolCallId === undefined ? {} : { toolCallId: record.toolCallId }),
     ...(record.usage === undefined ? {} : { usage: record.usage }),
     ...(record.error === undefined ? {} : { error: record.error }),
-    ...(record.content === undefined ? {} : { content: record.content }),
+    ...(input === undefined ? {} : { input }),
+    ...(output === undefined ? {} : { output }),
+    ...(content === undefined ? {} : { content }),
     ...(record.attributes === undefined ? {} : { attributes: record.attributes }),
   }
 }
@@ -145,6 +168,25 @@ export function captureLoggerFields(fields: TraceLoggerFields | undefined, label
   }
 
   return Object.freeze(captured)
+}
+
+/**
+ * Validates a non-negative integer content length cap.
+ */
+export function captureMaxContentLength(value: number | undefined, defaultValue: number, label: string): number {
+  const resolved = value ?? defaultValue
+  if (typeof resolved !== "number" || !Number.isSafeInteger(resolved) || resolved < 0) {
+    throw new TypeError(`${label} maxContentLength must be a non-negative safe integer`)
+  }
+  return resolved
+}
+
+/**
+ * Truncates captured text when a positive `maxContentLength` is configured.
+ */
+export function boundContent(value: string, maxContentLength: number): string {
+  if (maxContentLength === 0 || value.length <= maxContentLength) return value
+  return maxContentLength <= 3 ? value.slice(0, maxContentLength) : `${value.slice(0, maxContentLength - 3)}...`
 }
 
 /**

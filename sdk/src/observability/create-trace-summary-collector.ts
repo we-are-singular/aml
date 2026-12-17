@@ -190,6 +190,17 @@ export function createTraceSummaryCollector(): TraceSummaryCollector {
       return
     }
 
+    if (event.type === "event" && event.name === "acp.session.created" && typeof event.attributes.model === "string") {
+      const summary = active.get(event.runId) ?? createActiveTraceSummary()
+      const existing = summary.sessionAttribution.get(event.spanId)
+      summary.sessionAttribution.set(event.spanId, {
+        ...existing,
+        model: event.attributes.model,
+      })
+      active.set(event.runId, summary)
+      return
+    }
+
     if (event.type === "span.start" && event.kind === "agent" && event.name === "agent.session") {
       const summary = active.get(event.runId) ?? createActiveTraceSummary()
       const provider = typeof event.attributes.provider === "string" ? event.attributes.provider : undefined
