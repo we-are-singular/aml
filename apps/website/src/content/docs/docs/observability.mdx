@@ -31,6 +31,8 @@ import { AmlRuntime, createJsonLogger } from "@aml-jsx/sdk"
 
 const runtime = new AmlRuntime({
   trace: createJsonLogger({
+    // Metadata-only by default. Pass `true` for all content, or pick specific categories:
+    // captureContent: { messages: true, thoughts: true, tools: true, prompts: false }
     captureContent: false,
     fields: { env: "production", service: "worker" },
   }),
@@ -40,7 +42,7 @@ const runtime = new AmlRuntime({
 })
 ```
 
-Each normalized event is written as one flat JSON line with `timestamp`, `level` (`"info"` or `"error"`), low-cardinality `event`, `message`, `runId`, `spanId`, optional `parentSpanId`, `durationMs`, `provider`, `model`, `target`, `usage`, and `error`. Static `fields` are merged onto every line without overwriting core trace identity.
+Each normalized event is written as one flat JSON line with `timestamp`, `level` (`"info"` or `"error"`), low-cardinality `event`, `message`, `runId`, `spanId`, optional `parentSpanId`, `durationMs`, `agent`, `provider`, `model`, `target`, `usage`, `input`/`output` (when `tools` content is enabled), `content` (when `prompts`/`thoughts`/`messages` is enabled), and `error`. Static `fields` are merged onto every line without overwriting core trace identity.
 
   </TabItem>
   <TabItem label="Line logger">
@@ -50,13 +52,14 @@ import { AmlRuntime, createLineLogger } from "@aml-jsx/sdk"
 
 const runtime = new AmlRuntime({
   trace: createLineLogger({
-    captureContent: false,
+    captureContent: { messages: true, thoughts: true, tools: true },
     fields: { service: "worker" },
+    maxContentLength: 500, // default on createLineLogger; pass 0 for unlimited
   }),
 })
 ```
 
-Writes one flat plain-text line per semantic event (`<ISO-8601> <INFO|ERROR> <message> run=<id> ...`) with no indentation and no embedded newlines.
+Writes one flat plain-text line per semantic event (`<ISO-8601> <INFO|ERROR> <message> run=<id> ...`) with no indentation and no embedded newlines. Pass `captureContent: false` (the default) to keep logs metadata-only while still correlating ACP tool start, end, status, and duration.
 
   </TabItem>
   <TabItem label="Console tree (scripts)">
@@ -101,6 +104,19 @@ aml run ./workflow.tsx --trace --capture-content
 </Tabs>
 
 Trace sinks can be attached runtime-wide (`AmlRuntimeOptions.trace` / `runtime.on("trace", sink)`) or scoped to a single call via `runtime.evaluate(tree, { trace })` and `runtime.run(tree, { trace })`. AML does not await a sink's returned promise. Synchronous throws and rejected promises go to `onTraceError` when configured; telemetry failure does not change the workflow result.
+
+### Granular content controls
+
+`createJsonLogger()`, `createLineLogger()`, and `createTraceNormalizer()` accept either a boolean or a `TraceLoggerContentOptions` object for `captureContent`:
+
+| Category   | What it emits when `true`                                                                           |
+| ---------- | --------------------------------------------------------------------------------------------------- |
+| `prompts`  | Authored prompts and system instructions (`agent.turn.start`, `acp.prompt.submitted`, `system.end`) |
+| `thoughts` | Coalesced model thinking/reasoning traces (`agent.thought`)                                         |
+| `messages` | Assistant text output (`agent.message`, `agent.end`)                                                |
+| `tools`    | Tool call inputs, targets, and responses (`input` / `output` on AML `<Tool>` and ACP tools)         |
+
+Use `maxContentLength` (`500` by default on `createLineLogger()`, `0`/unlimited by default on `createJsonLogger()`) to bound verbose text payloads per line.
 
 ### Semantic normalization
 
