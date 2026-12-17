@@ -24,13 +24,13 @@ The profile starts OpenCode with an ACP server command equivalent to:
 opencode acp <your args>
 ```
 
-`command` changes the executable; AML always supplies the `acp` subcommand before your additional `args` and passes the effective Sandbox working directory through ACP `session/new`. The profile injects `OPENCODE_CONFIG_CONTENT` with an AML-owned `aml` primary agent, then gives every acquired session private database, cache, config, data, and state directories. Both cache and data directories are private by default and may be replaced through explicit `env.XDG_CACHE_HOME` or `env.XDG_DATA_HOME` settings.
+`command` changes the executable; AML always supplies the `acp` subcommand before your additional `args` and passes the effective Sandbox working directory through ACP `session/new`. The profile injects `OPENCODE_CONFIG_CONTENT` with an AML-owned `aml` primary agent and headless defaults (`agents.title.disabled: true`, `automations: false`, `compaction.background: false`, `share: "disabled"`, `snapshots: false`, `update: "disable"`, and `warming: false`) so one-shot evaluations avoid hidden side-model calls, update checks, sharing, background schedules, and undo snapshots. Caller settings in `config` merge on top of these defaults so any feature can be opted back into explicitly. The profile also gives every acquired session private database, cache, config, data, and state directories. Both cache and data directories are private by default and may be replaced through explicit `env.XDG_CACHE_HOME` or `env.XDG_DATA_HOME` settings.
 
 <Aside type="note" title="Native OpenCode v2 configuration">
   The `config` option is OpenCode v2's typed `OpenCodeConfig` object (verified in exact parity against
-  `@opencode/schema`), not an AML-specific arbitrary bag. AML preserves your configuration and then overlays the `aml`
-  agent profile, `default_agent`, staged `skills`, portable `permissions` rules, and effective model needed for the
-  session.
+  `@opencode/schema`), not an AML-specific arbitrary bag. AML starts from headless defaults, merges your configuration
+  on top (including nested `agents.title` and `compaction` objects), and then overlays the `aml` agent profile,
+  `default_agent`, staged `skills`, portable `permissions` rules, and effective model needed for the session.
 </Aside>
 
 The XDG directories isolate OpenCode-native user state. `XDG_DATA_HOME`, which contains OpenCode's credentials, and `XDG_CACHE_HOME`, which caches the model catalog, are invocation-private by default. A caller may explicitly point either at a staged directory through `env` (for example, to reuse a warm model catalog or request-local login), while AML still owns the invocation's session database, config, and state directories. Prefer a dedicated request-local data directory or an environment credential over sharing the operator's complete interactive OpenCode data directory.
