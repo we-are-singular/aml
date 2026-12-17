@@ -23,7 +23,7 @@ const runtime = new AmlRuntime({
 const result = await runtime.evaluate(<Workflow />)
 ```
 
-Nested [`evaluate()`](/docs/reference/runtime/#component-local-evaluation) calls stay in the root domain. Concurrent calls to `runtime.evaluate()` get independent domains even when they share one runtime instance.
+Use `runtime.evaluate(tree, { schema })` when a root subtree resolves to one structured `<Agent />`, pass per-call `{ trace }` to isolate a logger to a single run, or call `runtime.run(tree, options)` to receive `{ output, runId, summary }` together. Nested [`evaluate()`](/docs/reference/runtime/#component-local-evaluation) calls stay in the root domain. Concurrent calls to `runtime.evaluate()` and `runtime.run()` get independent domains even when they share one runtime instance.
 
 ## Runtime options
 

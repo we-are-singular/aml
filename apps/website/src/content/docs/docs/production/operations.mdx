@@ -94,15 +94,21 @@ S3 lock heartbeats run every five minutes and use a twenty-minute stale boundary
 AML trace events are immutable and contain scalar attributes, correlation ids, sequence numbers, and timestamps. Span start and end events carry lifecycle boundaries; only span-end events carry `durationMs` and `status`. Actual Agent execution appears as nested `agent.session`, `agent.turn`, and `agent.cleanup` spans. ACP progress remains one thin `acp.session.update` event carrying the ACP `sessionId` and `sessionUpdate` discriminant. Process events use an opaque `execution.id`, so the same operational schema works for local, container, and remote providers.
 
 ```ts
-import { AmlRuntime, createConsoleTracer } from "@aml-jsx/sdk"
+import { AmlRuntime, createJsonLogger } from "@aml-jsx/sdk"
 
-const trace = createConsoleTracer({ captureContent: false })
+// Emits flat single-line NDJSON for Grafana Loki, OpenObserve, Datadog, or container stdout.
+const trace = createJsonLogger({
+  captureContent: false,
+  fields: { env: "production", service: "aml-worker" },
+})
 
 const runtime = new AmlRuntime({
   trace,
   onTraceError: (error, event) => console.error("AML trace sink failed", event, error),
 })
 ```
+
+Use `createConsoleTracer()` for local scripts and interactive sandboxes, or `createLineLogger()` for straight single-line plain-text service logs. Pass `trace` per call on `runtime.evaluate()` or `runtime.run()` when individual requests need isolated sinks.
 
 Trace listeners are not part of workflow completion. Their failures go through `onTraceError`; do not make provider cleanup depend on a telemetry backend. Keep content capture disabled unless prompts, Agent messages or thoughts, raw ACP updates, Tool inputs/results, plans, structured results, commands, and failure messages are approved for the destination.
 

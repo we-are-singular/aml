@@ -12,10 +12,54 @@ AML exposes two observability layers:
 
 This page defines the portable trace contract. For listener timing and evaluation lifecycle decisions, use the [runtime reference](/docs/reference/runtime/#errors-and-lifecycle-events).
 
-## Start tracing
+## Built-in loggers and tracers
+
+AML ships three `TraceSink` factories plus the underlying semantic normalizer:
+
+| Export                    | Format                       | Best for                                                                   |
+| ------------------------- | ---------------------------- | -------------------------------------------------------------------------- |
+| `createConsoleTracer()`   | Indented terminal tree       | Local scripts, sandboxes, and interactive terminal debugging               |
+| `createJsonLogger()`      | Flat single-line NDJSON      | Grafana Loki, OpenObserve, Datadog, Vector, and container stdout pipelines |
+| `createLineLogger()`      | Straight single-line text    | Non-interactive service logs without tree indentation or multiline dumps   |
+| `createTraceNormalizer()` | Typed `NormalizedTraceEvent` | Custom log sinks, telemetry adapters, or file writers                      |
 
 <Tabs>
-  <TabItem label="SDK">
+  <TabItem label="JSON logger (Loki / OpenObserve)">
+
+```tsx
+import { AmlRuntime, createJsonLogger } from "@aml-jsx/sdk"
+
+const runtime = new AmlRuntime({
+  trace: createJsonLogger({
+    captureContent: false,
+    fields: { env: "production", service: "worker" },
+  }),
+  onTraceError: (error, event) => {
+    console.error("AML trace sink failed", { error, sequence: event.sequence })
+  },
+})
+```
+
+Each normalized event is written as one flat JSON line with `timestamp`, `level` (`"info"` or `"error"`), low-cardinality `event`, `message`, `runId`, `spanId`, optional `parentSpanId`, `durationMs`, `provider`, `model`, `target`, `usage`, and `error`. Static `fields` are merged onto every line without overwriting core trace identity.
+
+  </TabItem>
+  <TabItem label="Line logger">
+
+```tsx
+import { AmlRuntime, createLineLogger } from "@aml-jsx/sdk"
+
+const runtime = new AmlRuntime({
+  trace: createLineLogger({
+    captureContent: false,
+    fields: { service: "worker" },
+  }),
+})
+```
+
+Writes one flat plain-text line per semantic event (`<ISO-8601> <INFO|ERROR> <message> run=<id> ...`) with no indentation and no embedded newlines.
+
+  </TabItem>
+  <TabItem label="Console tree (scripts)">
 
 ```tsx
 import { AmlRuntime, createConsoleTracer } from "@aml-jsx/sdk"
@@ -28,7 +72,7 @@ const runtime = new AmlRuntime({
 })
 ```
 
-The tracer writes a compact tree to `console.log`. Supply `write` to send complete lines to another destination:
+The console tracer writes a compact indented tree to `console.log`. Supply `write` on any logger or tracer to route complete lines to another destination:
 
 ```tsx
 const trace = createConsoleTracer({
@@ -56,7 +100,17 @@ aml run ./workflow.tsx --trace --capture-content
   </TabItem>
 </Tabs>
 
-Trace sinks are captured when the runtime is constructed. AML does not await a sink's returned promise. Synchronous throws and rejected promises go to `onTraceError` when configured; telemetry failure does not change the workflow result.
+Trace sinks can be attached runtime-wide (`AmlRuntimeOptions.trace` / `runtime.on("trace", sink)`) or scoped to a single call via `runtime.evaluate(tree, { trace })` and `runtime.run(tree, { trace })`. AML does not await a sink's returned promise. Synchronous throws and rejected promises go to `onTraceError` when configured; telemetry failure does not change the workflow result.
+
+### Semantic normalization
+
+`createJsonLogger()` and `createLineLogger()` are built on `createTraceNormalizer()`, which you can also use directly when building a custom sink. The normalizer is run-isolated (safe for concurrent runs on a shared runtime) and:
+
+- drops ACP wire boilerplate (`available_commands_update`, `config_option_update`, `session_info_update`, `usage_update`);
+- correlates ACP `tool_call` and `tool_call_update` events by `toolCallId` into `acp.tool.start` and `acp.tool.end` with `target`, `durationMs`, and `status`, smoothing OpenCode's empty `pending` update;
+- parses normalized token usage onto prompt-completion and turn-end records;
+- skips JSX `component` and `include` wrapper spans by default (pass `includeComponents: true` to retain them; set `Component.displayName` to preserve readable names in minified bundles);
+- omits streamed chunk spam when content capture is off, and coalesces consecutive thought or message chunks when `captureContent: true`.
 
 ## Application-owned spans
 
@@ -77,7 +131,16 @@ content.
 
 ## Run summaries
 
-`createTraceSummaryCollector()` derives content-free summaries from the same public trace stream:
+For single-call access without manual correlation, call `runtime.run(tree, options)` to get `{ output, runId, summary }` directly (with full support for `{ schema }` and per-call `{ trace }`):
+
+```tsx
+const { output, runId, summary } = await runtime.run(<Workflow />, {
+  trace: createJsonLogger({ fields: { service: "worker" } }),
+})
+console.log(runId, summary.durationMs, summary.usage)
+```
+
+For runtime-wide collection across separate consumers, `createTraceSummaryCollector()` derives the same content-free summaries from the public trace stream:
 
 ```tsx
 const summaries = createTraceSummaryCollector()
@@ -93,21 +156,22 @@ function summaryFor(runId: string) {
 }
 ```
 
-`forRun()` requires an explicit evaluation `runId`; there is no latest-run API that becomes ambiguous when a runtime
-handles overlapping evaluations. Capture that identity from the public `start` event using the request-correlation
-pattern in the cookbook below. Completed summaries report evaluation status and wall duration, Agent session and turn
-timing, Tool and resource timing, named application spans, ACP tool-call counts, provider-reported usage entries, and
-Agent cleanup outcomes. `acpToolCalls.byName` lets an application check whether a supplied provider capability was
-invoked without persisting raw ACP events. It counts only initial `tool_call` updates and retains only the exact public
-provider-reported name and count—not arguments, results, later updates, prompts, or model text. Provider capability names
-do not portably guarantee which backend or MCP server handled a call.
+`forRun()` requires an explicit evaluation `runId`; there is no latest-run API that becomes ambiguous when a runtime handles overlapping evaluations. Completed summaries report evaluation status and wall duration, Agent session and turn timing, Tool and resource timing, named application spans, ACP tool-call counts, normalized token usage, raw provider usage entries, and Agent cleanup outcomes. `acpToolCalls.byName` lets an application check whether a supplied provider capability was invoked without persisting raw ACP events. It counts only initial `tool_call` updates and retains only the exact public provider-reported name and count—not arguments, results, later updates, prompts, or model text. Provider capability names do not portably guarantee which backend or MCP server handled a call.
 
-The separate `tools` timing aggregate measures declarative AML `<Tool>` executions. A provider call routed to an AML Tool
-may correctly appear in both aggregates; AML does not deduplicate these different boundaries. Timing aggregates contain
-`count`, summed `totalDurationMs`, and `slowestMs` when at least one span was observed. The collector does not rewrite
-evaluation status. Trace-consumer failures remain separate on the runtime's existing `onTraceError` channel.
+The separate `tools` timing aggregate measures declarative AML `<Tool>` executions. A provider call routed to an AML Tool may correctly appear in both aggregates; AML does not deduplicate these different boundaries. Timing aggregates contain `count`, summed `totalDurationMs`, and `slowestMs` when at least one span was observed. The collector does not rewrite evaluation status. Trace-consumer failures remain separate on the runtime's existing `onTraceError` channel.
 
-`providerUsage` preserves each completed ACP prompt's serialized provider-owned usage exactly once, including structured-output repair prompts. Completed samples remain available if a later repair fails or is cancelled. When a turn has no prompt completion usage, the collector falls back to its span-end usage attribute for compatibility with other providers. Missing usage adds no entry; an empty array means no usage was reported. Summaries do not infer token fields, provider retries, cache behavior, costs, or billing data. See [Correlate application spans and run summaries](/docs/cookbook/application-observability/) for a concurrent production pattern.
+### Token usage contract
+
+When a provider reports usage, `summary.usage` exposes a strict, provider-agnostic `TraceTokenUsage` object matching the six canonical ACP v2 token counters (all non-negative numbers; unreported counters normalize to `0`):
+
+- `inputTokens`
+- `outputTokens`
+- `cachedReadTokens`
+- `cachedWriteTokens`
+- `thoughtTokens`
+- `totalTokens`
+
+`summary.usageByModel` groups those same six counters by observed `provider` and `model` pair. When no provider reports recognized token counters, `summary.usage` is omitted and `summary.usageByModel` is `[]`. `providerUsage` continues to preserve each completed ACP prompt's raw serialized JSON exactly once, including structured-output repair prompts and completed samples before a later failure or cancellation. Summaries never infer pricing, currency, or billing totals. See [Correlate application spans and run summaries](/docs/cookbook/application-observability/) for concurrent production patterns.
 
 `agents.turns.count` counts authored initial and FollowUp turns. One authored turn can include an initial ACP prompt and a structured-output repair prompt, and one ACP prompt can involve multiple underlying model requests. These counts are distinct: `providerUsage.length` is neither an authored-turn count nor a model-request count. AML cannot recover usage that the provider did not send.
 

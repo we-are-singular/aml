@@ -45,15 +45,23 @@ Choose the provider defaults and safety budgets at construction time. The input 
 
 `toolPrefix` becomes the invocation-owned MCP server name used to qualify JavaScript Tools. For example, `toolPrefix: "review"` exposes `review_get_pull_request` in OpenCode, `review-get_pull_request` in Copilot, and `mcp__review__get_pull_request` in Claude. AML throws when the prefix conflicts with another MCP server granted to the same Agent rather than silently changing the configured name.
 
-## Evaluation options and cancellation
+## Evaluation options, `run()`, and cancellation
 
-`runtime.evaluate(value, options?)` returns a promise. Its only current per-call option is a caller-owned `AbortSignal`:
+`runtime.evaluate(value, options?)` resolves to rendered text, or to a schema-inferred value when `options.schema` is supplied. `runtime.run(value, options?)` accepts the same options and resolves to `{ output, runId, summary }` so callers get the completed [`TraceSummary`](/docs/observability/#run-summaries) without manual run-id tracking:
+
+| Per-call option | Purpose                                                                                                          |
+| --------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `signal`        | Caller-owned `AbortSignal` propagated to providers and cleanup.                                                  |
+| `schema`        | Standard Schema contract for a root subtree resolving to one outer `<Agent />`; infers the resolved output type. |
+| `trace`         | Evaluation-scoped `TraceSink` isolated strictly to this call; never receives events from concurrent evaluations. |
 
 ```tsx
 const controller = new AbortController()
 
-const result = await runtime.evaluate(<Agent>Review the changed files.</Agent>, {
+const { output, runId, summary } = await runtime.run(<Agent>Review the changed files.</Agent>, {
+  schema: ReportSchema,
   signal: controller.signal,
+  trace: createJsonLogger({ fields: { service: "reviewer" } }),
 })
 ```
 
@@ -71,10 +79,11 @@ The `evaluate` export is available only inside an active function component. It 
 
 Component-local `evaluate()` inherits the current lexical context, Sandbox, Workspace, trace parent, limits, and cancellation. It does not create a new runtime or provider session, and detached work is rejected after its AML evaluation domain closes.
 
-| Call                              | Use it when…                                                                                                   |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `runtime.evaluate(tree, options)` | The application is starting a root run and owns provider defaults, cancellation, events, and the final result. |
-| `evaluate(value, schema?)`        | An active AML function component needs to resolve a nested value inside the current lexical evaluation domain. |
+| Call                              | Use it when…                                                                                                     |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `runtime.evaluate(tree, options)` | The application is starting a root run and needs only the final text or `options.schema`-validated value.        |
+| `runtime.run(tree, options)`      | The application is starting a root run and needs `{ output, runId, summary }` together safely under concurrency. |
+| `evaluate(value, schema?)`        | An active AML function component needs to resolve a nested value inside the current lexical evaluation domain.   |
 
 Do not use the component helper as a general top-level shortcut. Do not create another `AmlRuntime` inside a component just to evaluate a child; that would discard the active scopes, limits, trace ancestry, and cancellation relationship.
 
@@ -100,7 +109,7 @@ text composition.
 
 ## Errors and lifecycle events
 
-`EvaluationError` identifies invalid authored AML values and evaluator invariants. Provider failures, schema failures, capability validation, cancellation, and cleanup failures retain their original causes where possible. Catch `EvaluationError` when you specifically need to distinguish an AML authoring/runtime failure from an upstream failure. `ParallelError` reports one or more failed [`<Parallel>`](/docs/reference/primitives/parallel/#failure-semantics) branches through ordered `{ branchIndex, cause }` entries.
+`EvaluationError` identifies invalid authored AML values and evaluator invariants. Provider failures, schema failures, capability validation, cancellation, and cleanup failures retain their original `.cause` chain and surface underlying `Error` cause messages directly in `EvaluationError.message`. Catch `EvaluationError` when you specifically need to distinguish an AML authoring/runtime failure from an upstream failure. `ParallelError` reports one or more failed [`<Parallel>`](/docs/reference/primitives/parallel/#failure-semantics) branches through ordered `{ branchIndex, cause }` entries.
 
 `start` and `finish` listeners are awaited. Trace sinks are dispatched according to their own policy and do not delay workflow completion:
 

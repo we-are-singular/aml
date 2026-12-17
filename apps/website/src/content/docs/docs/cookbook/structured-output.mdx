@@ -89,6 +89,21 @@ synthesized:Explain this high finding: authorization is checked after mutation
 
 The deterministic provider returns a JSON-shaped value only when AML asks for JSON. The schema then validates that value before the typed `finding` is interpolated into the second `<Agent />`.
 
+## Top-level structured evaluation
+
+When the root evaluation itself resolves to a single `<Agent />`, pass `schema` directly to `runtime.evaluate()` or `runtime.run()` instead of wrapping it in a component-local `evaluate()` call or manually parsing JSON:
+
+```tsx
+const finding = await runtime.evaluate(<Agent provider={provider}>Inspect the change.</Agent>, {
+  schema: Finding,
+})
+
+// Or retrieve the run id and TraceSummary alongside the typed output:
+const { output, runId, summary } = await runtime.run(<Agent provider={provider}>Inspect the change.</Agent>, {
+  schema: Finding,
+})
+```
+
 ## Structured nested Agents
 
 Use the [Agent `schema` prop](/docs/reference/primitives/agent/#resolution-and-result) when a nested Agent should own validation without opening an imperative collection boundary:

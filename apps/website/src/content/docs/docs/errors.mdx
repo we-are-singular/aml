@@ -76,7 +76,7 @@ Keep Tool implementations idempotent where possible, validate authorization insi
 
 ## Provider and transport failures
 
-Provider errors are wrapped at AML boundaries while preserving the original `cause` where the adapter supplies one. The underlying error may be a process launch error, ACP/session error, Sandbox acquisition/release error, network error, or Workspace storage error. Log the provider name, run ID, span ID, class/name, message, and cause without logging prompt content by default.
+Provider errors are wrapped at AML boundaries while preserving the original `cause` where the adapter supplies one. `EvaluationError` also appends readable underlying `Error` cause messages to `error.message` so logs and error columns show the root cause without manually walking `.cause`. The underlying error may be a process launch error, ACP/session error, Sandbox acquisition/release error, network error, or Workspace storage error. Log the provider name, run ID, span ID, class/name, message, and cause without logging prompt content by default.
 
 Agent traces separate the failed boundary from cleanup: `agent.turn` reports the active turn failure, `agent.cleanup` reports session teardown independently, and `agent.session` closes only after cleanup. On the shared ACP process path, `sandbox.process state="wait_failed"` means AML could not observe completion; it does not prove the process exited. Likewise, `kill_completed` proves only that the provider's termination request resolved. Use the provider control plane when an actual remote terminal state matters.
 

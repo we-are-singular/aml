@@ -22,7 +22,13 @@ This recipe assumes the project setup from [Getting started](/docs/getting-start
 
 ## Runtime and request correlation
 
-A shared runtime can execute several roots concurrently. Use application request context to associate the runtime's public [`start` event](/docs/reference/runtime/#errors-and-lifecycle-events) with the request that initiated it:
+When the caller directly awaits the evaluation and only needs its own summary, call [`runtime.run()`](/docs/reference/runtime/#evaluation-options-run-and-cancellation) to receive `{ output, runId, summary }` in one call without maintaining a separate collector:
+
+```tsx
+const { output, runId, summary } = await runtime.run(<ReviewPhase candidates={3} />)
+```
+
+When separate runtime-wide observers need summaries across overlapping roots, use `createTraceSummaryCollector()` with application request context to associate the runtime's public [`start` event](/docs/reference/runtime/#errors-and-lifecycle-events) with the request that initiated it:
 
 ```tsx
 const requestContext = new AsyncLocalStorage<string>()
@@ -86,7 +92,7 @@ model text. A name is a provider-contract identifier, not a portable backend or 
 `summary.tools` measures the different declarative AML [`<Tool>`](/docs/reference/primitives/tool/) execution-span boundary. A call routed to an AML Tool may
 appear in both aggregates and is intentionally not deduplicated.
 
-`providerUsage: []` explicitly means no provider usage was reported. Each completed ACP prompt contributes its raw usage exactly once, including repair prompts and completed samples before a later failure or cancellation. Turns without prompt completion usage retain the span-end usage fallback. Entries keep the provider-owned JSON shape without inferred tokens, model calls, cache data, cost, or billing meaning. `providerUsage.length` can differ from `agents.turns.count`: authored Agent turns, ACP prompts, and underlying model requests are distinct boundaries.
+When a provider reports token usage, `summary.usage` provides normalized provider-agnostic token totals (`inputTokens`, `outputTokens`, `cachedReadTokens`, `cachedWriteTokens`, `thoughtTokens`, `totalTokens`) and `summary.usageByModel` groups them by observed provider and model. When no usage was reported, `summary.usage` is omitted, `summary.usageByModel` is `[]`, and `providerUsage` is `[]`. `providerUsage` retains each completed ACP prompt's raw serialized JSON exactly once, including repair prompts and completed samples before a later failure or cancellation. Turns without prompt completion usage retain the span-end usage fallback. Summaries never infer pricing, currency, or billing totals. `providerUsage.length` can differ from `agents.turns.count`: authored Agent turns, ACP prompts, and underlying model requests are distinct boundaries.
 
 <Aside type="note" title="Telemetry failures are not workflow failures">
   Handle sink failures with the runtime's existing `onTraceError` option; sink failures do not change the workflow
