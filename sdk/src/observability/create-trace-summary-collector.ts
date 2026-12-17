@@ -1,10 +1,25 @@
 import type { AmlTraceEvent, AmlTraceSpanEndEvent } from "./trace-event.js"
 import type { TraceSink } from "./trace-sink.js"
+import {
+  addTokenUsage,
+  createMutableTokenUsage,
+  freezeTokenUsage,
+  parseProviderUsage,
+  type MutableTokenUsage,
+  type TraceModelUsage,
+  type TraceTokenUsage,
+} from "./trace-token-usage.js"
+
+interface SessionAttribution {
+  readonly model?: string
+  readonly provider?: string
+}
 
 interface ActiveTraceSummary {
   acpToolCallCount: number
   readonly acpToolCallsByName: Map<string, number>
   readonly acpPromptUsageBySpan: Map<string, string[]>
+  readonly sessionAttribution: Map<string, SessionAttribution>
   readonly spans: AmlTraceSpanEndEvent[]
 }
 
@@ -94,6 +109,21 @@ export interface TraceSummary {
 
   /** Timing of declarative AML `<Tool>` executions, not provider-native tools. */
   readonly tools: TraceSpanAggregate
+
+  /**
+   * Provider-agnostic token totals normalized across all completed prompts.
+   *
+   * Omitted when no provider reported recognized token counters. Unreported
+   * individual fields normalize to `0`; billing and currency are never inferred.
+   */
+  readonly usage?: TraceTokenUsage
+
+  /**
+   * Normalized token usage grouped by observed provider and model identity.
+   *
+   * Empty when no provider reported recognized token counters.
+   */
+  readonly usageByModel: readonly TraceModelUsage[]
 }
 
 /** Run-keyed collector returned by {@link createTraceSummaryCollector}. */
@@ -160,6 +190,18 @@ export function createTraceSummaryCollector(): TraceSummaryCollector {
       return
     }
 
+    if (event.type === "span.start" && event.kind === "agent" && event.name === "agent.session") {
+      const summary = active.get(event.runId) ?? createActiveTraceSummary()
+      const provider = typeof event.attributes.provider === "string" ? event.attributes.provider : undefined
+      const model = typeof event.attributes.model === "string" ? event.attributes.model : undefined
+      summary.sessionAttribution.set(event.spanId, {
+        ...(model === undefined ? {} : { model }),
+        ...(provider === undefined ? {} : { provider }),
+      })
+      active.set(event.runId, summary)
+      return
+    }
+
     if (event.type !== "span.end") return
 
     const summary = active.get(event.runId) ?? createActiveTraceSummary()
@@ -187,7 +229,13 @@ export function createTraceSummaryCollector(): TraceSummaryCollector {
 }
 
 function createActiveTraceSummary(): ActiveTraceSummary {
-  return { acpToolCallCount: 0, acpToolCallsByName: new Map(), acpPromptUsageBySpan: new Map(), spans: [] }
+  return {
+    acpToolCallCount: 0,
+    acpToolCallsByName: new Map(),
+    acpPromptUsageBySpan: new Map(),
+    sessionAttribution: new Map(),
+    spans: [],
+  }
 }
 
 function isAcpToolCall(event: AmlTraceEvent): boolean {
@@ -206,6 +254,49 @@ function summarize(root: AmlTraceSpanEndEvent, summary: ActiveTraceSummary): Tra
 
   const agentSpans = spans.filter(span => span.kind === "agent")
   const turns = agentSpans.filter(span => span.name === "agent.turn")
+  const providerUsage: string[] = []
+  const totals = createMutableTokenUsage()
+  const byModel = new Map<string, { readonly model?: string; readonly provider?: string; usage: MutableTokenUsage }>()
+  let hasUsage = false
+
+  // Completion events preserve every repair sample. The turn's usage is
+  // only a fallback: ACP repeats a prompt sample there, even after repairs.
+  for (const span of turns) {
+    const rawSamples =
+      summary.acpPromptUsageBySpan.get(span.spanId) ??
+      (typeof span.attributes.usage === "string" ? [span.attributes.usage] : [])
+    const attribution = span.parentSpanId === undefined ? undefined : summary.sessionAttribution.get(span.parentSpanId)
+
+    for (const raw of rawSamples) {
+      providerUsage.push(raw)
+      const parsed = parseProviderUsage(raw)
+      if (parsed === undefined) continue
+
+      hasUsage = true
+      addTokenUsage(totals, parsed.usage)
+      const provider = attribution?.provider
+      const model = parsed.model ?? attribution?.model
+      const key = `${provider ?? ""}\0${model ?? ""}`
+      let entry = byModel.get(key)
+      if (entry === undefined) {
+        entry = {
+          ...(model === undefined ? {} : { model }),
+          ...(provider === undefined ? {} : { provider }),
+          usage: createMutableTokenUsage(),
+        }
+        byModel.set(key, entry)
+      }
+      addTokenUsage(entry.usage, parsed.usage)
+    }
+  }
+
+  const usageByModel: TraceModelUsage[] = [...byModel.values()].map(entry =>
+    Object.freeze({
+      ...(entry.model === undefined ? {} : { model: entry.model }),
+      ...(entry.provider === undefined ? {} : { provider: entry.provider }),
+      ...freezeTokenUsage(entry.usage),
+    })
+  )
 
   return Object.freeze({
     acpToolCalls: Object.freeze({
@@ -223,15 +314,7 @@ function summarize(root: AmlTraceSpanEndEvent, summary: ActiveTraceSummary): Tra
         .map(span => Object.freeze({ durationMs: span.durationMs, status: span.status }))
     ),
     durationMs: root.durationMs,
-    providerUsage: Object.freeze(
-      // Completion events preserve every repair sample. The turn's usage is
-      // only a fallback: ACP repeats a prompt sample there, even after repairs.
-      turns.flatMap(
-        span =>
-          summary.acpPromptUsageBySpan.get(span.spanId) ??
-          (typeof span.attributes.usage === "string" ? [span.attributes.usage] : [])
-      )
-    ),
+    providerUsage: Object.freeze(providerUsage),
     resources: Object.freeze({
       sandboxes: aggregate(spans.filter(span => span.kind === "sandbox")),
       scripts: aggregate(spans.filter(span => span.kind === "script")),
@@ -240,6 +323,8 @@ function summarize(root: AmlTraceSpanEndEvent, summary: ActiveTraceSummary): Tra
     runId: root.runId,
     status: root.status,
     tools: aggregate(spans.filter(span => span.kind === "tool")),
+    ...(hasUsage ? { usage: freezeTokenUsage(totals) } : {}),
+    usageByModel: Object.freeze(usageByModel),
   })
 }
 

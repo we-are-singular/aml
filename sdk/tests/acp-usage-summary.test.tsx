@@ -192,6 +192,82 @@ describe("ACP prompt usage summaries", () => {
       expect(new Set(completions.map(event => event.spanId)).size).toBe(4)
     }
   })
+
+  it("normalizes canonical ACP and provider-alias token counters into TraceSummary.usage and usageByModel", async () => {
+    const first = new UsageAcpProvider(() => ({
+      stopReason: "end_turn",
+      usage: {
+        cachedReadTokens: 40,
+        cachedWriteTokens: 10,
+        inputTokens: 100,
+        outputTokens: 25,
+        thoughtTokens: 15,
+        totalTokens: 190,
+      },
+    }))
+    const second = new UsageAcpProvider(() => ({
+      stopReason: "end_turn",
+      // Provider-specific snake_case + nested OpenAI-style fields without totalTokens
+      usage: {
+        completion_tokens: 30,
+        completion_tokens_details: { reasoning_tokens: 5 },
+        prompt_tokens: 80,
+        prompt_tokens_details: { cached_tokens: 20 },
+      } as never,
+    }))
+
+    const result = await new AmlRuntime().run(
+      <Parallel>
+        <Agent model="anthropic/claude-sonnet-4-6" provider={first}>
+          first
+        </Agent>
+        <Agent model="openai/gpt-5" provider={second}>
+          second
+        </Agent>
+      </Parallel>
+    )
+
+    expect(result.summary.usage).toEqual({
+      cachedReadTokens: 60,
+      cachedWriteTokens: 10,
+      inputTokens: 180,
+      outputTokens: 55,
+      thoughtTokens: 20,
+      // 190 (explicit) + (80 + 30 + 5 = 115, without double-counting OpenAI cached_tokens inside prompt_tokens)
+      totalTokens: 305,
+    })
+    expect(result.summary.usageByModel).toEqual([
+      {
+        cachedReadTokens: 40,
+        cachedWriteTokens: 10,
+        inputTokens: 100,
+        model: "anthropic/claude-sonnet-4-6",
+        outputTokens: 25,
+        provider: "usage-acp",
+        thoughtTokens: 15,
+        totalTokens: 190,
+      },
+      {
+        cachedReadTokens: 20,
+        cachedWriteTokens: 0,
+        inputTokens: 80,
+        model: "openai/gpt-5",
+        outputTokens: 30,
+        provider: "usage-acp",
+        thoughtTokens: 5,
+        totalTokens: 115,
+      },
+    ])
+  })
+
+  it("omits TraceSummary.usage and keeps usageByModel empty when no provider reports usage", async () => {
+    const provider = new UsageAcpProvider(() => ({ stopReason: "end_turn" }))
+    const result = await new AmlRuntime().run(<Agent provider={provider}>no usage</Agent>)
+
+    expect(result.summary.usage).toBeUndefined()
+    expect(result.summary.usageByModel).toEqual([])
+    expect(result.summary.providerUsage).toEqual([])
+  })
 })
 
 type PromptHandler = (

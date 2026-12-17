@@ -155,7 +155,13 @@ export { ToolOutputError } from "./components/tool/tool-output-error.js"
 export type { AmlJsonValue } from "./core/aml-json-value.js"
 export type { AML, AmlRenderable } from "./core/aml-node.js"
 export { multiline } from "./core/multiline.js"
-export { AmlRuntime, type AmlEvaluationOptions, type AmlRuntimeOptions } from "./core/aml-runtime.js"
+export {
+  AmlRuntime,
+  type AmlEvaluationOptions,
+  type AmlRunResult,
+  type AmlRuntimeOptions,
+  type AmlStructuredEvaluationOptions,
+} from "./core/aml-runtime.js"
 export { EvaluationError } from "./core/evaluation-error.js"
 export { evaluate } from "./core/evaluate.js"
 export {
@@ -165,9 +171,19 @@ export {
 } from "./core/process-signal-cancellation.js"
 export type { AmlTraceIdentity } from "./core/trace-identity.js"
 
-// Provider-neutral observability contracts and the dependency-free console view.
+// Provider-neutral observability contracts, loggers, and the console view.
 export { createConsoleTracer, type ConsoleTracerOptions } from "./observability/create-console-tracer.js"
+export { createJsonLogger, type JsonLoggerOptions, type TraceLoggerFields } from "./observability/create-json-logger.js"
+export { createLineLogger, type LineLoggerOptions } from "./observability/create-line-logger.js"
+export {
+  createTraceNormalizer,
+  type NormalizedTraceEvent,
+  type TraceLogLevel,
+  type TraceNormalizer,
+  type TraceNormalizerOptions,
+} from "./observability/create-trace-normalizer.js"
 export { createTraceSummaryCollector, type TraceSummary } from "./observability/create-trace-summary-collector.js"
+export type { TraceModelUsage, TraceTokenUsage } from "./observability/trace-token-usage.js"
 export { withTraceSpan } from "./observability/with-trace-span.js"
 export type {
   AmlTraceAttribute,
