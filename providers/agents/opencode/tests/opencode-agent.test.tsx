@@ -118,6 +118,72 @@ describe("opencodeAgent()", () => {
       share: "disabled",
     })
     expect(config.agents.aml).not.toHaveProperty("system")
+    expect(config.agents.title).toEqual({ disabled: true })
+  })
+
+  it("applies headless OpenCode defaults while merging nested settings and explicit overrides", async () => {
+    const configs: OpenCodeConfig[] = []
+    const sandboxProvider = new DeterministicSandboxProvider({
+      exec: command => ({ exitCode: 0, stderr: "", stdout: command === "pwd" ? "/sandbox/repository\n" : "" }),
+      spawn(_command, _args, _request, options) {
+        configs.push(JSON.parse(options.env?.OPENCODE_CONFIG_CONTENT ?? ""))
+        return completedProcess()
+      },
+    })
+    const cases: readonly (OpenCodeConfig | undefined)[] = [
+      undefined,
+      {
+        agents: { title: { model: "fixture/title" } },
+        compaction: { auto: false },
+      },
+      {
+        agents: { title: { disabled: false } },
+        automations: true,
+        compaction: { background: true },
+        share: "manual",
+        snapshots: true,
+        update: "notify",
+        warming: true,
+      },
+    ]
+
+    for (const config of cases) {
+      await expect(
+        new AmlRuntime({ agentProvider: opencodeAgent(config === undefined ? {} : { config }) }).evaluate(
+          <Sandbox provider={sandboxProvider}>
+            <Agent>Initial</Agent>
+          </Sandbox>
+        )
+      ).rejects.toThrow()
+    }
+
+    expect(configs[0]).toMatchObject({
+      agents: { title: { disabled: true } },
+      automations: false,
+      compaction: { background: false },
+      share: "disabled",
+      snapshots: false,
+      update: "disable",
+      warming: false,
+    })
+    expect(configs[1]).toMatchObject({
+      agents: { title: { disabled: true, model: "fixture/title" } },
+      automations: false,
+      compaction: { auto: false, background: false },
+      share: "disabled",
+      snapshots: false,
+      update: "disable",
+      warming: false,
+    })
+    expect(configs[2]).toMatchObject({
+      agents: { title: { disabled: false } },
+      automations: true,
+      compaction: { background: true },
+      share: "manual",
+      snapshots: true,
+      update: "notify",
+      warming: true,
+    })
   })
 
   it("isolates XDG_CACHE_HOME and XDG_DATA_HOME by default when unset by the caller", async () => {

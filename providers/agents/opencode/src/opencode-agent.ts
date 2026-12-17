@@ -18,6 +18,25 @@ import type { OpenCodeConfig, OpenCodePermissionRule } from "./opencode-config.j
 // private request association; other providers keep their existing behavior.
 const AML_AGENT_STAGED_FILES = Symbol.for("@aml-jsx/sdk/agent-staged-files")
 
+// AML requests are one-shot headless evaluations, so disable interactive or
+// background OpenCode features that spend side-model calls, check for updates,
+// share sessions, or write undo snapshots. Callers can opt back in via `config`.
+const OPENCODE_CONFIG_DEFAULTS = {
+  agents: {
+    title: {
+      disabled: true,
+    },
+  },
+  automations: false,
+  compaction: {
+    background: false,
+  },
+  share: "disabled",
+  snapshots: false,
+  update: "disable",
+  warming: false,
+} as const satisfies OpenCodeConfig
+
 interface OpenCodeStagingGlobal {
   [AML_AGENT_STAGED_FILES]?: WeakMap<object, readonly string[]>
 }
@@ -83,6 +102,8 @@ class OpenCodeAcpProfile implements AcpAgentProfile<"opencode"> {
     }
 
     const configuredAgents = configTable(this.#options.config.agents)
+    const configuredCompaction = { ...this.#options.config.compaction }
+    const configuredTitleAgent = { ...this.#options.config.agents?.title }
     const configuredAmlAgent = { ...this.#options.config.agents?.aml }
     // A custom system prompt replaces OpenCode's model-specific coding prompt.
     // AML System text instead travels in the initial ACP user turn.
@@ -119,9 +140,15 @@ class OpenCodeAcpProfile implements AcpAgentProfile<"opencode"> {
     }
 
     const config: OpenCodeConfig = {
+      ...OPENCODE_CONFIG_DEFAULTS,
       ...this.#options.config,
       agents: {
+        ...OPENCODE_CONFIG_DEFAULTS.agents,
         ...configuredAgents,
+        title: {
+          ...OPENCODE_CONFIG_DEFAULTS.agents.title,
+          ...configuredTitleAgent,
+        },
         aml: {
           ...configuredAmlAgent,
           mode: "primary",
@@ -129,6 +156,10 @@ class OpenCodeAcpProfile implements AcpAgentProfile<"opencode"> {
           // staged directory allowances first and portable denials last.
           permissions: [...configuredAmlPermissions, ...stagedExternalRules, ...deniedPermissions],
         },
+      },
+      compaction: {
+        ...OPENCODE_CONFIG_DEFAULTS.compaction,
+        ...configuredCompaction,
       },
       default_agent: "aml",
       // OpenCode applies top-level permissions to every native Agent profile,

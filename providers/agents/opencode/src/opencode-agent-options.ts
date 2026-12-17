@@ -22,8 +22,11 @@ export interface OpenCodeAgentOptions {
    * Native OpenCode configuration captured before external work begins.
    *
    * Defaults to `{}` and must contain only finite, acyclic JSON values. AML
-   * preserves native settings, then applies its generated Agent profile,
-   * effective model, Tool configuration, and permission denials.
+   * starts from headless defaults (disabling the hidden `title` agent,
+   * automations, background compaction, session sharing, snapshots, auto-updates,
+   * and session warming), merges caller settings on top, then applies its
+   * generated `aml` Agent profile, effective model, Tool configuration, and
+   * permission denials.
    */
   readonly config?: OpenCodeConfig
 

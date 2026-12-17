@@ -481,6 +481,8 @@ class OpenCodeFixture {
       },
       config: {
         ...config,
+        // Direct-config fixtures bypass the provider, so keep the title Agent
+        // disabled here as well.
         agents: { ...config.agents, title: { disabled: true } },
         providers: {
           fixture: {
