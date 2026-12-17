@@ -355,7 +355,8 @@ describe("component-local evaluate()", () => {
         },
         message: "Agent structured output is not valid JSON",
       },
-      message: 'Agent "deterministic" (span-1) returned invalid structured output',
+      message:
+        'Agent "deterministic" (span-1) returned invalid structured output: Agent structured output is not valid JSON: Agent structured output contains unsupported function data',
     })
   })
 
@@ -458,5 +459,91 @@ describe("component-local evaluate()", () => {
       "<Agent> schema cannot be combined with evaluate(value, schema)"
     )
     expect(provider.calls).toHaveLength(0)
+  })
+})
+
+describe("AmlRuntime.evaluate() and AmlRuntime.run() options", () => {
+  it("supports top-level structured evaluation with schema inference", async () => {
+    const Report = z.object({
+      risks: z.array(z.string()),
+      summary: z.string(),
+    })
+    const provider = new DeterministicAgentProvider({
+      respond: () => ({
+        structured: { risks: ["stale cache"], summary: "one finding" },
+        text: "",
+      }),
+    })
+
+    const output = await new AmlRuntime({ agentProvider: provider }).evaluate(<Agent>review</Agent>, {
+      schema: Report,
+    })
+
+    expectTypeOf(output).toEqualTypeOf<{ risks: string[]; summary: string }>()
+    expect(output).toEqual({ risks: ["stale cache"], summary: "one finding" })
+    expect(provider.calls[0]?.request.output?.jsonSchema).toMatchObject({ type: "object" })
+  })
+
+  it("scopes per-call trace sinks strictly to their own concurrent evaluation", async () => {
+    const firstEvents: string[] = []
+    const secondEvents: string[] = []
+    const runtime = new AmlRuntime({
+      agentProvider: new DeterministicAgentProvider({
+        respond: async request => {
+          await new Promise(resolve => setTimeout(resolve, 10))
+          return { text: `done:${request.prompt}` }
+        },
+      }),
+    })
+
+    const firstSink = Object.assign(
+      (event: { readonly runId: string; readonly attributes: Readonly<Record<string, unknown>> }) => {
+        firstEvents.push(`${event.runId}:${String(event.attributes.prompt ?? "")}`)
+      },
+      { captureContent: true }
+    )
+    const secondSink = (event: { readonly runId: string; readonly attributes: Readonly<Record<string, unknown>> }) => {
+      secondEvents.push(`${event.runId}:${String(event.attributes.prompt ?? "")}`)
+    }
+
+    const [first, second] = await Promise.all([
+      runtime.run(<Agent>FIRST_SECRET</Agent>, { trace: firstSink }),
+      runtime.run(<Agent>SECOND_SECRET</Agent>, { trace: secondSink }),
+    ])
+
+    expect(first.output).toBe("done:FIRST_SECRET")
+    expect(second.output).toBe("done:SECOND_SECRET")
+    expect(first.runId).not.toBe(second.runId)
+    expect(first.summary.runId).toBe(first.runId)
+    expect(second.summary.runId).toBe(second.runId)
+    expect(first.summary.status).toBe("ok")
+    expect(second.summary.status).toBe("ok")
+    expect(first.summary.durationMs).toBeGreaterThanOrEqual(0)
+    expect(firstEvents.every(entry => entry.startsWith(`${first.runId}:`))).toBe(true)
+    expect(secondEvents.every(entry => entry.startsWith(`${second.runId}:`))).toBe(true)
+    expect(firstEvents.join("\n")).toContain("FIRST_SECRET")
+    expect(secondEvents.join("\n")).not.toContain("SECOND_SECRET")
+  })
+
+  it("supports structured output through AmlRuntime.run()", async () => {
+    const Report = z.object({ ok: z.boolean() })
+    const provider = new DeterministicAgentProvider({
+      respond: () => ({ structured: { ok: true }, text: "" }),
+    })
+
+    const result = await new AmlRuntime({ agentProvider: provider }).run(<Agent>check</Agent>, {
+      schema: Report,
+    })
+
+    expectTypeOf(result.output).toEqualTypeOf<{ ok: boolean }>()
+    expect(result.output).toEqual({ ok: true })
+    expect(result.summary.runId).toBe(result.runId)
+    expect(result.summary.status).toBe("ok")
+  })
+
+  it("rejects non-function per-call trace listeners before starting evaluation", async () => {
+    await expect(new AmlRuntime().evaluate("plain", { trace: "invalid" as never })).rejects.toThrow(
+      "trace must be a function"
+    )
   })
 })

@@ -889,4 +889,22 @@ describe("observability", () => {
     expect(workspace.releases).toHaveLength(1)
     expect(sandbox.releases).toHaveLength(1)
   })
+
+  it("prefers component displayName over function name in trace spans", async () => {
+    const events: AmlTraceEvent[] = []
+    function Xt() {
+      return "ok"
+    }
+    Xt.displayName = "DraftReviewStep"
+
+    await expect(
+      new AmlRuntime({
+        trace: event => events.push(event),
+      }).evaluate(<Xt />)
+    ).resolves.toBe("ok")
+
+    expect(events.find(event => event.type === "span.start" && event.kind === "component")).toMatchObject({
+      name: "DraftReviewStep",
+    })
+  })
 })

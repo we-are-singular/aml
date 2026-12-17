@@ -360,7 +360,7 @@ describe("Agent", () => {
       .catch((cause: unknown) => cause)
 
     expect(error).toBeInstanceOf(EvaluationError)
-    expect(error).toHaveProperty("message", 'Agent "broken" (span-1) failed')
+    expect(error).toHaveProperty("message", 'Agent "broken" (span-1) failed: provider exploded')
     expect(error).toHaveProperty("cause", failure)
   })
 
@@ -378,8 +378,21 @@ describe("Agent", () => {
       .catch((cause: unknown) => cause)
 
     expect(error).toBeInstanceOf(EvaluationError)
-    expect(error).toHaveProperty("message", 'Agent "broken" [name: "reviewer"] (span-1) failed')
+    expect(error).toHaveProperty("message", 'Agent "broken" [name: "reviewer"] (span-1) failed: provider exploded')
     expect(error).toHaveProperty("cause", failure)
+  })
+
+  it("surfaces nested cause chains in EvaluationError messages without failing on cycles", () => {
+    const root = new Error("HTTP 429 rate limited")
+    const middle = new Error("ACP Agent turn failed", { cause: root })
+    const wrapped = new EvaluationError('Agent "opencode" (span-1) failed', { cause: middle })
+
+    expect(wrapped.message).toBe('Agent "opencode" (span-1) failed: ACP Agent turn failed: HTTP 429 rate limited')
+    expect(wrapped.cause).toBe(middle)
+
+    const cyclic = new Error("loop") as Error & { cause?: unknown }
+    cyclic.cause = cyclic
+    expect(new EvaluationError("outer", { cause: cyclic }).message).toBe("outer: loop")
   })
 
   it("rejects invalid provider responses with Agent identity", async () => {
@@ -438,7 +451,10 @@ describe("Agent", () => {
       .catch((cause: unknown) => cause)
 
     expect(error).toBeInstanceOf(EvaluationError)
-    expect(error).toHaveProperty("message", 'Agent "getter-failure" (span-1) returned an invalid response')
+    expect(error).toHaveProperty(
+      "message",
+      'Agent "getter-failure" (span-1) returned an invalid response: text exploded'
+    )
     expect(error).toHaveProperty("cause", failure)
   })
 
@@ -461,7 +477,7 @@ describe("Agent", () => {
       )
       .catch((cause: unknown) => cause)
 
-    expect(error).toHaveProperty("message", 'Agent "child" (span-2) failed')
+    expect(error).toHaveProperty("message", 'Agent "child" (span-2) failed: child failed')
     expect(error).toHaveProperty("cause", failure)
     expect(parent.calls).toHaveLength(0)
   })

@@ -49,6 +49,13 @@ export class EvaluationContext {
   }
 
   /**
+   * Exposes the opaque correlation identifier owned by this evaluation.
+   */
+  get runId(): string {
+    return this.#runId
+  }
+
+  /**
    * Exposes the one cancellation boundary shared by every nested operation.
    */
   get signal(): AbortSignal {

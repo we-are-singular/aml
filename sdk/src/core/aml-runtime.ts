@@ -1,5 +1,6 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec"
 
+import type { AmlModelSchema } from "../components/agent/aml-model-schema.js"
 import type { AgentProps } from "../components/agent/agent.js"
 import { AgentFileStaging } from "../components/agent/agent-file-staging.js"
 import type { AgentProvider } from "../components/agent/agent-provider.js"
@@ -45,6 +46,7 @@ import type { AmlEventListener, AmlEventName } from "./aml-event-subscriber.js"
 import { EvaluationContext } from "./evaluation-context.js"
 import { EvaluationError } from "./evaluation-error.js"
 import type { AmlTraceIdentity } from "./trace-identity.js"
+import { createTraceSummaryCollector, type TraceSummary } from "../observability/create-trace-summary-collector.js"
 import type { TraceSpan } from "../observability/trace-dispatcher.js"
 import type { TraceErrorHandler, TraceSink } from "../observability/trace-sink.js"
 
@@ -365,6 +367,45 @@ export interface AmlEvaluationOptions {
    * aborted, `evaluate()` rejects before starting the AML tree.
    */
   readonly signal?: AbortSignal
+
+  /**
+   * Optional trace listener scoped exclusively to this single evaluation.
+   *
+   * Unlike `AmlRuntimeOptions.trace` or `runtime.on("trace", ...)`, events from
+   * concurrent evaluations on the same runtime are never delivered to this sink.
+   * Content redaction follows this sink's own `captureContent` flag.
+   */
+  readonly trace?: TraceSink
+}
+
+/**
+ * Per-call controls for one structured evaluation returning a schema-inferred
+ * value rather than rendered text.
+ */
+export interface AmlStructuredEvaluationOptions<
+  Schema extends AmlModelSchema<unknown, unknown> = AmlModelSchema<unknown, unknown>,
+> extends AmlEvaluationOptions {
+  /**
+   * Standard Schema contract forwarded to the evaluation's single outer Agent.
+   *
+   * The subtree must resolve to exactly one outer Agent and no adjacent text.
+   */
+  readonly schema: Schema
+}
+
+/**
+ * Completed output, correlation identifier, and content-free summary returned
+ * by {@link AmlRuntime.run}.
+ */
+export interface AmlRunResult<Output = string> {
+  /** Final rendered string or validated structured output from the evaluation. */
+  readonly output: Output
+
+  /** Opaque correlation identifier shared by every event from this evaluation. */
+  readonly runId: string
+
+  /** Content-free timing, capability, and token-usage summary for this run. */
+  readonly summary: TraceSummary
 }
 
 /**
@@ -480,6 +521,18 @@ export class AmlRuntime {
   }
 
   /**
+   * Evaluates one structured AML subtree and resolves to the schema's validated
+   * output type rather than rendered text.
+   *
+   * The subtree must resolve to exactly one outer Agent with no adjacent text.
+   * The supplied schema is forwarded to the Agent provider and validated before
+   * the promise resolves.
+   */
+  evaluate<Schema extends AmlModelSchema<unknown, unknown>>(
+    value: AmlRenderable,
+    options: AmlStructuredEvaluationOptions<Schema>
+  ): Promise<StandardSchemaV1.InferOutput<Schema>>
+  /**
    * Resolves one AML tree to its final string output.
    *
    * Empty values contribute no text, arrays preserve authored order, and
@@ -488,7 +541,60 @@ export class AmlRuntime {
    * resource failures, exhausted limits, cycles, or cancellation. Cleanup is
    * attempted before the promise settles.
    */
-  async evaluate(value: AmlRenderable, options: AmlEvaluationOptions = {}): Promise<string> {
+  evaluate(value: AmlRenderable, options?: AmlEvaluationOptions): Promise<string>
+  async evaluate(
+    value: AmlRenderable,
+    options: AmlEvaluationOptions & { readonly schema?: AmlModelSchema<unknown, unknown> } = {}
+  ): Promise<unknown> {
+    const result = await this.#execute(value, options, false)
+    return result.output
+  }
+
+  /**
+   * Evaluates one structured AML subtree and returns its validated output
+   * alongside the run's correlation id and completed {@link TraceSummary}.
+   */
+  run<Schema extends AmlModelSchema<unknown, unknown>>(
+    value: AmlRenderable,
+    options: AmlStructuredEvaluationOptions<Schema>
+  ): Promise<AmlRunResult<StandardSchemaV1.InferOutput<Schema>>>
+  /**
+   * Evaluates one AML tree and returns its final text output alongside the
+   * run's correlation id and completed {@link TraceSummary}.
+   *
+   * Summary collection is scoped strictly to this call and released on return,
+   * making `run()` safe for concurrent evaluations on a shared runtime.
+   */
+  run(value: AmlRenderable, options?: AmlEvaluationOptions): Promise<AmlRunResult<string>>
+  async run(
+    value: AmlRenderable,
+    options: AmlEvaluationOptions & { readonly schema?: AmlModelSchema<unknown, unknown> } = {}
+  ): Promise<AmlRunResult<unknown>> {
+    const result = await this.#execute(value, options, true)
+    if (result.summary === undefined) {
+      throw new EvaluationError("AML evaluation completed without producing a trace summary")
+    }
+
+    return Object.freeze({
+      output: result.output,
+      runId: result.runId,
+      summary: result.summary,
+    })
+  }
+
+  /**
+   * Shared per-call execution path for {@link evaluate} and {@link run}.
+   */
+  async #execute(
+    value: AmlRenderable,
+    options: AmlEvaluationOptions & { readonly schema?: AmlModelSchema<unknown, unknown> },
+    collectSummary: boolean
+  ): Promise<Readonly<{ output: unknown; runId: string; summary?: TraceSummary }>> {
+    if (options.trace !== undefined && typeof options.trace !== "function") {
+      throw new TypeError("trace must be a function")
+    }
+
+    const schema = options.schema === undefined ? undefined : new ModelSchema(options.schema)
     const signal = options.signal ?? new AbortController().signal
     signal.throwIfAborted()
 
@@ -508,13 +614,23 @@ export class AmlRuntime {
       workspaceDeclared: false,
     }
 
+    if (options.trace !== undefined) {
+      domain.context.events.on("trace", options.trace)
+    }
+
+    const summaryCollector = collectSummary ? createTraceSummaryCollector() : undefined
+    if (summaryCollector !== undefined) {
+      domain.context.events.on("trace", summaryCollector.trace)
+    }
+
     let evaluationError: unknown
     let evaluationFailed = false
+    let output: unknown
 
     try {
       await domain.context.start()
 
-      return (await this.#evaluateInDomain(
+      output = await this.#evaluateInDomain(
         value,
         domain,
         {
@@ -525,14 +641,23 @@ export class AmlRuntime {
           staging: undefined,
           workspace: undefined,
         },
-        undefined
-      )) as string
+        schema
+      )
     } catch (error) {
       evaluationFailed = true
       evaluationError = error
       throw error
     } finally {
       await domain.context.close(evaluationFailed, evaluationError)
+    }
+
+    const runId = domain.context.runId
+    const summary = summaryCollector?.forRun(runId)
+
+    return {
+      output,
+      runId,
+      ...(summary === undefined ? {} : { summary }),
     }
   }
 
@@ -1787,6 +1912,12 @@ function removeActiveTraceSpan(active: TraceSpan[], expected: TraceSpan): void {
  */
 function traceComponentName(component: Function): string {
   try {
+    const displayName = ComponentEvaluationContext.withoutAccess(() => Reflect.get(component, "displayName"))
+
+    if (typeof displayName === "string" && displayName.trim().length > 0) {
+      return displayName.trim()
+    }
+
     const name = ComponentEvaluationContext.withoutAccess(() => Reflect.get(component, "name"))
 
     return typeof name === "string" && name.length > 0 ? name : "AnonymousComponent"
