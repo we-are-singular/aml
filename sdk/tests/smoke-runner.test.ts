@@ -36,7 +36,7 @@ describe("smoke configuration", () => {
   it("pins one requested image across image-backed smoke Sandboxes", () => {
     const image = "docker.io/wearesingular/aml-agent-sandbox@sha256:example"
     expect(resolveSmokeSandboxImage({ AML_SMOKE_SANDBOX_IMAGE: image })).toBe(image)
-    expect(resolveSmokeSandboxImage({})).toBe("ghcr.io/we-are-singular/aml-agent-sandbox:dev")
+    expect(resolveSmokeSandboxImage({})).toBe("wearesingular/aml-agent-sandbox:latest")
   })
 
   it("parses CLI filters", () => {

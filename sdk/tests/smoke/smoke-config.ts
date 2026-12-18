@@ -25,7 +25,7 @@ export function loadSmokeEnvironment(): void {
 }
 
 const SMOKE_AGENT_PATH = `/tmp/aml-agents/bin:/opt/aml-agent-sandbox/node_modules/.bin:${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`
-const DEFAULT_SMOKE_SANDBOX_IMAGE = "ghcr.io/we-are-singular/aml-agent-sandbox:dev"
+const DEFAULT_SMOKE_SANDBOX_IMAGE = "wearesingular/aml-agent-sandbox:latest"
 const ALL_AGENTS_PRESENT =
   "test -f input.txt && command -v claude-agent-acp && command -v codex-acp && command -v codex && command -v copilot && command -v glm-acp-agent && command -v opencode && command -v pi-acp && command -v pi && command -v pi-mcp-adapter"
 
@@ -58,7 +58,7 @@ export const SMOKE_AGENTS = {
       return { provider: codexAgent({ apiKey, env: { PATH: SMOKE_AGENT_PATH }, reasoningEffort: "low" }) }
     },
     get model() {
-      return process.env.AML_CODEX_MODEL ?? "gpt-5.6-luna"
+      return process.env.AML_CODEX_MODEL ?? "gpt-6-luna"
     },
   },
   copilot: {
@@ -70,12 +70,12 @@ export const SMOKE_AGENTS = {
             COPILOT_GITHUB_TOKEN: githubToken,
             PATH: SMOKE_AGENT_PATH,
           },
-          model: process.env.AML_COPILOT_MODEL ?? "gpt-5-mini",
+          model: process.env.AML_COPILOT_MODEL ?? "auto",
         }),
       }
     },
     get model() {
-      return process.env.AML_COPILOT_MODEL ?? "gpt-5-mini"
+      return process.env.AML_COPILOT_MODEL ?? "auto"
     },
   },
   glm: {
@@ -84,7 +84,7 @@ export const SMOKE_AGENTS = {
       return { provider: glmAgent({ apiKey, env: { PATH: SMOKE_AGENT_PATH } }) }
     },
     get model() {
-      return process.env.AML_GLM_MODEL ?? "glm-5.3"
+      return process.env.AML_GLM_MODEL ?? "glm-5.3-flash"
     },
   },
   opencode: {

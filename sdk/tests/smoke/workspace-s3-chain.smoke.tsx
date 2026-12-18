@@ -90,7 +90,7 @@ async function main(): Promise<void> {
             setup: "test -f original.txt && test -f docker.txt && command -v codex",
           })}
         >
-          <Agent model={process.env.AML_CODEX_MODEL ?? "gpt-5.6-luna"}>
+          <Agent model={process.env.AML_CODEX_MODEL ?? "gpt-6-luna"}>
             Concatenate original.txt and docker.txt byte-for-byte, in that order, into final.txt. Do not insert
             separators or newlines. Do not create, delete, or modify any other Workspace file. After verifying the
             command succeeded, reply with exactly: done
