@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.1
+
+Embedded SDK observability and patched semver.
+
+The Sandbox image now embeds AML SDK 0.11.0, bringing structured trace loggers, normalized token usage, schema-inferred runtime results with per-call tracing, readable error cause chains, and headless OpenCode defaults to image-hosted workflows. The image package also overrides `semver` to 7.8.6 to clear the production `npm audit` gate. Node.js, npm, bundled Agent pins, image variants, commands, and layout are otherwise unchanged.
+
+- **Structured loggers, token usage, and runtime results.** SDK 0.11.0 adds `createJsonLogger()` NDJSON and `createLineLogger()` plain-text loggers built on a run-isolated trace normalizer with granular content capture and truncation controls. Trace summaries include provider-agnostic usage totals and `usageByModel` attributed to the active model resolved during ACP setup, omitting usage when no counters are reported and never inferring pricing or billing. `runtime.evaluate(tree, { schema })` resolves schema-inferred output for a single outer Agent with no adjacent text, `runtime.run()` returns `{ output, runId, summary }`, and both accept a per-call trace sink isolated from concurrent runs. `EvaluationError` messages now include readable underlying `Error` causes while preserving the full cause chain. Content capture remains off by default. See [Observability](/docs/observability/), [Application observability cookbook](/docs/cookbook/application-observability/), [Runtime reference](/docs/reference/runtime/), and [Errors](/docs/errors/).
+- **Headless OpenCode defaults.** `opencodeAgent()` now starts from defaults that disable OpenCode's hidden title agent, automations, background compaction, session sharing, snapshots, auto-updates, and session warming so one-shot evaluations avoid hidden side-model calls and background activity. Caller config settings merge on top, including nested `agents.title` and `compaction` fields, so each feature can be opted back in explicitly. See [OpenCode Agent](/docs/providers/agents/opencode/).
+- **Patched `semver` in the shipped runtime.** The image package overrides `semver` from 7.8.5 to 7.8.6 to clear the production `npm audit` gate. The override applies to the runtime tree installed by `npm ci --omit=dev` in the `full` and `pi` variants, where `semver` resolves through Pi's coding agent. No AML command, portable API, or Agent pin changes. See [Sandbox images](/docs/sandbox-images/).
+
+### Commits
+
+- `fix(deps): override semver to 7.8.6 to clear npm audit gate` (1cdf6dd)
+
 ## 0.7.0
 
 Bundled OpenCode 2.5.1 and a patched protobufjs override.
