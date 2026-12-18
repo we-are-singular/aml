@@ -10,6 +10,28 @@ This page tracks `@aml-jsx/sdk`. Entries are newest first. See [GitHub Releases]
 
 <!-- changelog:entries -->
 
+## SDK v0.11.0 — Structured loggers, normalized token usage, and runtime run results
+
+Released 2026-12-18.
+
+This release adds built-in JSON and line trace loggers with semantic normalization and granular content controls, normalized token usage summaries with active model attribution, top-level schema evaluation and `runtime.run()` results with per-call trace sinks, and readable `EvaluationError` cause messages. OpenCode now applies headless defaults, and Sandbox image v0.7.0 ships OpenCode 2.5.1 with embedded SDK 0.10.0 while these SDK changes remain unpublished in the image.
+
+### Highlights
+
+- **Structured loggers, trace normalization, and usage attribution** `createJsonLogger()` emits flat NDJSON and `createLineLogger()` emits flat plain-text lines, both built on the run-isolated `createTraceNormalizer()`. The normalizer drops ACP wire noise, correlates tool calls by `toolCallId` with status and duration even when content capture is off, skips JSX wrapper spans by default while honoring `Component.displayName`, and accepts granular `captureContent` controls (`{ prompts, thoughts, messages, tools }`) plus `maxContentLength` (unlimited by default for JSON, 500 characters for line logs, 0 for unlimited). Trace summaries now include provider-agnostic usage totals and `usageByModel` grouped by provider and model, using the active model resolved during ACP session setup; usage is omitted when no provider reports recognized counters, and pricing, currency, and billing are never inferred. Content capture remains off by default. [Observability](/docs/observability/) · [Application observability cookbook](/docs/cookbook/application-observability/) · [Production operations](/docs/production/operations/)
+- **Top-level schema evaluation, `runtime.run()`, per-call tracing, and readable errors** `runtime.evaluate(tree, { schema })` resolves to schema-inferred output when the tree resolves to a single outer `<Agent />` with no adjacent text, and `runtime.run()` returns `{ output, runId, summary }` for the same call. Both accept a per-call trace sink scoped exclusively to that evaluation and isolated from concurrent runs. `EvaluationError.message` now appends readable underlying `Error` cause messages while preserving the full `.cause` chain. [Runtime reference](/docs/reference/runtime/) · [Structured output cookbook](/docs/cookbook/structured-output/) · [Errors](/docs/errors/)
+- **OpenCode headless configuration defaults** `opencodeAgent()` now starts from defaults that disable OpenCode's hidden title agent, automations, background compaction, session sharing, snapshots, auto-updates, and session warming, avoiding hidden side-model calls and background activity in one-shot evaluations. Caller config settings merge on top, including nested `agents.title` and `compaction` fields, so each feature can be opted back in explicitly. [OpenCode Agent](/docs/providers/agents/opencode/)
+- **Sandbox image v0.7.0 ships** The Sandbox image bundles OpenCode 2.5.1 through `@opencode/cli`, embeds SDK 0.10.0, and overrides `protobufjs` to 8.8.1. These SDK changes are not yet included in a published image. [Sandbox changelog](/docs/reference/changelog/sandbox/) · [Sandbox images](/docs/sandbox-images/)
+
+### Commits
+
+- test(sdk): update smoke default image and agent models (427c8df)
+- feat(sdk): add granular logger content options and active model tracking (bdbaeda)
+- feat(sdk): add normalized token usage, trace normalizer, and json and line loggers (4dbf6c8)
+- feat(sdk): add runtime schema, per-call trace, run result, and error cause surfacing (8f65d71)
+- feat(agent-opencode): apply headless opencode config defaults (71e74e6)
+- release(sandbox): v0.7.0 (0edb2d5)
+
 ## SDK v0.10.0 — OpenCode v2 provider and ordered permission rules
 
 Released 2026-12-10.
