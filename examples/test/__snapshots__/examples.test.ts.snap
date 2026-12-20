@@ -7,8 +7,6 @@ exports[`examples > agent-team 1`] = `
 Users can export their invoices as CSV.
 </user-impact>
 
-
-
 <rollout-checks>
 Check account permissions and CSV escaping.
 </rollout-checks>"
