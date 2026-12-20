@@ -357,7 +357,7 @@ AML does not define `<If>`, `<Else>`, `<Map>`, or `<Sequence>`. Those would dupl
 
 `<Loop>` remains a narrow runtime primitive because it owns a schema-validated state Tool, immutable snapshots, atomic state transitions, Agent-session repetition, tracing, and a transition budget. Future primitives such as `<Timeout>` or `<Race>` must meet the same bar by owning cancellation and cleanup semantics that ordinary `Promise` composition cannot safely provide.
 
-### 4.3 `<Block>` authoring structure
+### 4.3 `<Block>` authoring structure and `multiline`
 
 `<Block>` standardizes deliberate blank-line separation and optional model-facing sections without creating another execution or control-flow boundary:
 
@@ -371,11 +371,25 @@ AML does not define `<If>`, `<Else>`, `<Map>`, or `<Sequence>`. Those would dupl
 </Agent>
 ```
 
-Without `tag`, a Block with children contributes exactly `"\n\n"`, its ordinarily resolved children, then exactly `"\n\n"`. Without children, or with a direct AML-empty boolean, `null`, or `undefined` child, Block contributes exactly `"\n\n"` as a separator. With `tag`, Block additionally contributes `<tag>\n` before its children and `\n</tag>` after them, inside the same outer blank lines.
+`<Block>` emits collapsing blank-line boundaries rather than stacking raw `"\n\n"` strings:
+
+- Between surrounding text or adjacent Blocks, one or more consecutive Block boundaries collapse to exactly one blank line (`"\n\n"`), including across `<Parallel>` branches.
+- Leading and trailing Block boundaries at the outer edge of an evaluation, `<Agent>` prompt, `<System>`, `<FollowUp>`, or enclosing tagged `<Block>` emit no blank lines.
+- Stray horizontal spaces immediately outside a Block boundary are trimmed (`first <Block>second</Block> third` renders `"first\n\nsecond\n\nthird"`), while intentional line-one indentation inside `<Block>` content is preserved.
+- Without children, or with a direct AML-empty boolean, `null`, or `undefined` child, `<Block />` emits a single collapsing blank-line separator (`""` at outer edges, `"\n\n"` between content).
+- With `tag`, non-empty children are wrapped in `<tag>\n` and `\n</tag>` inside the same collapsing boundaries.
 
 AML normalizes `tag` to lowercase ASCII kebab-case. Camel-case boundaries and runs of non-ASCII letters, punctuation, whitespace, or underscores become one hyphen; leading and trailing hyphens are removed. This punctuation normalization includes `<` and `/`, so authored tag text cannot inject another XML-style tag. If normalization leaves no letters or digits, Block retains its untagged behavior.
 
-Named Blocks are prompt structure only. They do not change message priority, protect or escape their children, or create a security boundary. Block does not trim, reorder, repeat, branch, catch errors, or create a new descriptor scope. Child descriptors remain owned by the same nearest Agent or resource boundary they would have without Block.
+Named Blocks are prompt structure only. They do not change message priority, protect or escape their children, or create a security boundary. Block does not reorder, repeat, branch, catch errors, or create a new descriptor scope. Child descriptors remain owned by the same nearest Agent or resource boundary they would have without Block.
+
+For multiline Markdown prompts authored in `.tsx`, AML recommends combining `<Block>` with the `` multiline`...` `` tagged template:
+
+- Standard JSX compilation (TypeScript, Oxc, esbuild, Babel) collapses newlines and indentation inside `JSXText` into single spaces before AML receives `children`, and JSX grammar rejects raw `>`, `<`, and `{}` tokens common in Markdown blockquotes, callouts, and JSON examples.
+- Code formatters and linters (`oxfmt`, Prettier, `oxlint`, ESLint) reflow plain JSX text on save, whereas tagged template literals stay intact while preserving full TypeScript type-checking on `${...}` interpolations.
+- `multiline` removes one opening and closing blank source line plus the shared TSX indentation, keeps interpolated AML renderables in place, and propagates horizontal line indentation onto continuation lines of multi-line string or component interpolations. Backticks inside the template literal must be escaped (`` \` ``).
+
+`<Block multiline>` applies the same dedentation convenience when given one direct template-literal string child; non-string children keep ordinary Block behavior. Plain non-Block text and `<Include>` content remain verbatim.
 
 ## 5. `<Agent>` sessions
 

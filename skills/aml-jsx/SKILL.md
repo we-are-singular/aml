@@ -74,7 +74,8 @@ Follow these semantics:
 - A nested Agent resolves before its parent Agent; its text becomes part of the parent prompt at the authored position.
 - Sibling JSX does not imply concurrency. Use `<Parallel>` for independent text-producing branches; use `Promise.all()` and `evaluate()` when component code needs individual or typed results.
 - Keep JavaScript control flow in TypeScript: use functions, arrays, conditions, loops, and promises rather than inventing markup primitives.
-- Use `<Block>` for exact blank-line prompt structure and `tag="section-name"` when a model-facing section benefits from an explicit delimiter; it does not add message priority, a lifecycle, or a control-flow scope.
+- Use `<Block>` for collapsing blank-line prompt structure (one `"\n\n"` between sections, none at outer edges, preserved across `<Parallel>`) and `tag="section-name"` when a model-facing section benefits from an explicit delimiter; it does not add message priority, a lifecycle, or a control-flow scope.
+- Combine `<Block>` with ``{multiline`...`}`` for multiline Markdown prompts in `.tsx` so headings, lists, blockquotes, and indentation survive JSX compilation and formatters (`oxfmt`, Prettier, `oxlint`, ESLint). Escape backticks inside template literals, or keep long static Markdown prompts in `.md` files with `<Include src="..." />`.
 - Inject providers through `<Agent provider={...}>` or runtime defaults so the tree remains provider-agnostic.
 - Scope `<Tool>`, `<Mcp>`, `<Skill>`, and `<FollowUp>` to their nearest Agent.
 - Use `<Sandbox>` for ephemeral execution policy and `<Workspace>` for durable files.

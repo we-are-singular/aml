@@ -71,6 +71,35 @@ const Evidence: AML.Component<{ readonly load: () => Promise<string> }> = async 
 
 `AML` is type-only; `AmlRenderable` remains its descriptive equivalent. See [component typing and evaluation](https://agent-markup-language.com/docs/ast/#type-application-components-explicitly) for complete runnable examples and the distinction between authored children and resolved text.
 
+## Authoring multiline Markdown prompts
+
+TypeScript and JSX compilers collapse newlines in natural `JSXText` into single spaces, JSX grammar rejects raw `>`, `<`, and `{}` tokens, and formatters (`oxfmt`, Prettier) reflow plain JSX text on save. Combine `<Block>` with the `` multiline`...` `` tagged template for structured Markdown prompts in `.tsx`:
+
+```tsx
+import { Agent, Block, Include, multiline } from "@aml-jsx/sdk"
+
+const prompt = (
+  <Agent>
+    <Block tag="instructions">
+      {multiline`
+        # Review Brief
+
+        - Check behavior before style
+        - Preserve verbatim quotes (\`>\`)
+
+        ${(
+          <Block tag="guidelines">
+            <Include src="./guidelines.md" />
+          </Block>
+        )}
+      `}
+    </Block>
+  </Agent>
+)
+```
+
+`<Block>` collapses adjacent and nested boundaries (including across `<Parallel>`) to one blank line with no leading or trailing blank lines at outer edges, and `multiline` strips shared TSX indentation while propagating line indentation onto multi-line interpolations. Escape backticks (`` \` ``) inside template literals, or keep long static prompts in `.md` files loaded verbatim with `<Include src="..." />`. See the [`<Block />` reference](https://agent-markup-language.com/docs/reference/primitives/block/#recommended-pattern-block-with-multiline).
+
 The built-in coding-agent factories are thin profiles over AML's shared Agent Client Protocol (ACP) session engine:
 
 ```tsx
