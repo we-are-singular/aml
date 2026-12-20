@@ -135,7 +135,7 @@ Process telemetry uses an opaque `execution.id` for local and remote providers. 
 
 - `<Agent>` runs one provider-owned session after its prompt, system content, capabilities, and child Agent results resolve.
 - `<System>` contributes ordered system instructions to the nearest Agent.
-- `<Block>` adds exact blank-line separation and optional kebab-cased XML-style section tags without creating a runtime scope or instruction priority.
+- `<Block>` adds collapsing blank-line separation (one `"\n\n"` between separated content, none at outer or `<tag>` edges, preserved across `<Parallel>`) and optional kebab-cased XML-style section tags without creating a runtime scope or instruction priority. Combine `<Block>` with `` {multiline`...`} `` for multiline Markdown prompts in `.tsx` so headings, lists, indentation, and blockquotes survive JSX compilation and formatters (`oxfmt`, Prettier, `oxlint`, ESLint); `multiline` also propagates line indentation across multi-line interpolations.
 - `<Tool>` grants a typed JavaScript Tool created with `defineTool()` to one Agent. Native harness tools are configured through the Agent provider and permissions.
 - `<Parallel>` runs independent branches concurrently, waits for their cleanup, and concatenates successful text in authored order. Use Blocks for separators or component-local `Promise.all(evaluate(...))` for individual typed values.
 - `<Mcp>` grants a named or explicitly configured MCP server.

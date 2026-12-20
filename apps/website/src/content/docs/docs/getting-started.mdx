@@ -189,15 +189,13 @@ Run `npm run aml`. The editor fixture echoes the resolved specialist sections, f
 Users can export their invoices as CSV.
 </user-impact>
 
-
-
 <rollout-checks>
 Check account permissions and CSV escaping.
 </rollout-checks>
 Agent sessions: 3
 ```
 
-Each `<Block>` adds blank lines around its section, so adjacent Blocks produce four newline characters between tags. JSX children otherwise concatenate without automatic separators. The fixture supplies known answers; it demonstrates composition, not live reasoning.
+`<Block>` collapses adjacent and outer-edge boundaries so back-to-back sections stay separated by one blank line (`"\n\n"`), even across `<Parallel>` branches. JSX children otherwise concatenate without automatic separators. For multiline Markdown prompts with headings, lists, and code blocks, combine `<Block>` with ``{multiline`...`}``—see [`<Block />`](/docs/reference/primitives/block/#recommended-pattern-block-with-multiline). The fixture supplies known answers; it demonstrates composition, not live reasoning.
 
 `<Parallel>` starts independent branches and preserves their authored output order. Each `<Agent>` is a separate session. Its result flows upward; its tools and system instructions do not transfer to its parent. The runtime default supplies a provider to every Agent that omits a `provider` prop.
 

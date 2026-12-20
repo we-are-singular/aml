@@ -127,21 +127,58 @@ Unknown objects, DOM-like intrinsic elements, cyclic arrays, and cyclic nodes ar
   [`<Parallel>`](/docs/reference/primitives/parallel/) when independent text-producing branches may safely overlap.
 </Aside>
 
+## Authoring multiline Markdown prompts
+
+Because AML uses standard `.tsx` compilation (`react-jsx`), raw Markdown written directly as JSX text does not survive intact:
+
+- **JSX compilation** collapses newlines and indentation in `JSXText` into single spaces before AML runs, and JSX grammar rejects raw `>` (blockquotes and callouts), `<`, and `{}` (JSON snippets).
+- **Linters and formatters** such as `oxfmt`, Prettier, `oxlint`, and ESLint reflow plain JSX text and `{"\n"}` sequences into wrapped lines on save.
+- **Runtime concatenation** joins ordinary JSX siblings verbatim with no implicit separator.
+
+For structured Markdown prompts inside `.tsx`, use [`<Block />`](/docs/reference/primitives/block/#recommended-pattern-block-with-multiline) with the `` multiline`...` `` tagged template:
+
+```tsx
+import { Agent, Block, Include, multiline } from "@aml-jsx/sdk"
+
+const target = "draft.md"
+
+const prompt = (
+  <Agent>
+    <Block tag="instructions">
+      {multiline`
+        # Review \`${target}\`
+
+        - Check correctness before style
+        - Cite concrete file and line evidence
+
+        ${(
+          <Block tag="guidelines">
+            <Include src="./guidelines.md" />
+          </Block>
+        )}
+      `}
+    </Block>
+  </Agent>
+)
+```
+
+Template literals pass untouched through JSX compilers, `oxfmt`, Prettier, `oxlint`, and ESLint while keeping full TypeScript checking on `${...}` interpolations. At runtime, `multiline` removes shared TSX indentation and propagates indentation across multi-line interpolations, while `<Block />` collapses adjacent and nested boundaries to one blank line with no leading or trailing blank lines at outer edges. Escape backticks (`` \` ``) inside template literals, or place long static prompts in `.md` files and load them verbatim with [`<Include src="..." />`](/docs/reference/primitives/include/).
+
 ## Runtime-owned primitive nodes
 
 Built-in primitive components are marked for special evaluation. They are not ordinary components that merely return a string.
 
-| Primitive                                                                                                                                                                                                                                                   | Status | Owner                | Meaning                                                                        |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | -------------------- | ------------------------------------------------------------------------------ |
-| [`<Agent />`](/docs/reference/primitives/agent/)                                                                                                                                                                                                            | Stable | Agent executor       | Collects a request plan and runs a provider session.                           |
-| [`<System />`](/docs/reference/primitives/system/), [`<Tool />`](/docs/reference/primitives/tool/), [`<Mcp />`](/docs/reference/primitives/mcp/), [`<Skill />`](/docs/reference/primitives/skill/), [`<FollowUp />`](/docs/reference/primitives/follow-up/) | Stable | nearest `<Agent />`  | Adds typed data to one `<Agent />` plan.                                       |
-| [`<Include />`](/docs/reference/primitives/include/)                                                                                                                                                                                                        | Stable | Include evaluator    | Reads live UTF-8 prompt content or authors a bounded file reference.           |
-| [`<Sandbox />`](/docs/reference/primitives/sandbox/)                                                                                                                                                                                                        | Stable | Sandbox evaluator    | Acquires and narrows an execution lease.                                       |
-| [`<Script />`](/docs/reference/primitives/script/)                                                                                                                                                                                                          | Stable | Script evaluator     | Runs one literal command or shell source on the host or in the active Sandbox. |
-| [`<Workspace />`](/docs/reference/primitives/workspace/)                                                                                                                                                                                                    | Stable | Workspace evaluator  | Materializes and publishes durable files.                                      |
-| [`<File />`](/docs/reference/primitives/file/)                                                                                                                                                                                                              | Stable | Filesystem evaluator | Writes a local source or resolved text through the nearest active filesystem.  |
-| [`<Block />`](/docs/reference/primitives/block/)                                                                                                                                                                                                            | Stable | JSX composition      | Adds blank-line separation and optional named sections without another scope.  |
-| [`<>…</>`](/docs/reference/primitives/fragment/)                                                                                                                                                                                                            | Stable | JSX runtime          | Groups authored values without adding another boundary.                        |
+| Primitive                                                                                                                                                                                                                                                   | Status | Owner                | Meaning                                                                                  |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | -------------------- | ---------------------------------------------------------------------------------------- |
+| [`<Agent />`](/docs/reference/primitives/agent/)                                                                                                                                                                                                            | Stable | Agent executor       | Collects a request plan and runs a provider session.                                     |
+| [`<System />`](/docs/reference/primitives/system/), [`<Tool />`](/docs/reference/primitives/tool/), [`<Mcp />`](/docs/reference/primitives/mcp/), [`<Skill />`](/docs/reference/primitives/skill/), [`<FollowUp />`](/docs/reference/primitives/follow-up/) | Stable | nearest `<Agent />`  | Adds typed data to one `<Agent />` plan.                                                 |
+| [`<Include />`](/docs/reference/primitives/include/)                                                                                                                                                                                                        | Stable | Include evaluator    | Reads live UTF-8 prompt content or authors a bounded file reference.                     |
+| [`<Sandbox />`](/docs/reference/primitives/sandbox/)                                                                                                                                                                                                        | Stable | Sandbox evaluator    | Acquires and narrows an execution lease.                                                 |
+| [`<Script />`](/docs/reference/primitives/script/)                                                                                                                                                                                                          | Stable | Script evaluator     | Runs one literal command or shell source on the host or in the active Sandbox.           |
+| [`<Workspace />`](/docs/reference/primitives/workspace/)                                                                                                                                                                                                    | Stable | Workspace evaluator  | Materializes and publishes durable files.                                                |
+| [`<File />`](/docs/reference/primitives/file/)                                                                                                                                                                                                              | Stable | Filesystem evaluator | Writes a local source or resolved text through the nearest active filesystem.            |
+| [`<Block />`](/docs/reference/primitives/block/)                                                                                                                                                                                                            | Stable | Runtime text buffer  | Adds collapsing blank-line separation and optional named sections without another scope. |
+| [`<>…</>`](/docs/reference/primitives/fragment/)                                                                                                                                                                                                            | Stable | JSX runtime          | Groups authored values without adding another boundary.                                  |
 
 Placement is part of the contract. For example, `<Tool />`, `<Mcp />`, and `<Skill />` are valid only in an Agent plan. `<File />` requires an active Workspace or Sandbox, while `<Include path>` requires the same read scope and `<Include src>` reads from the application cwd. `<Script />` may execute on the host without a Sandbox; an enclosing Sandbox changes its execution location. `<Block />` is transparent, so descriptors nested inside it keep their normal owner.
 

@@ -1,9 +1,9 @@
 ---
 title: "<Block />"
-description: Add exact blank-line separation or a named model-facing section without creating a runtime scope.
+description: Add collapsing blank-line separation, multiline Markdown authoring, or a named model-facing section without creating a runtime scope.
 ---
 
-`<Block />` is a transparent authoring component for deliberate prompt separation. With children it contributes exactly two newline characters before and after them; without children, or with a direct AML-empty boolean, `null`, or `undefined` child, it contributes one `"\n\n"` separator. Add `tag` when the content should also become an explicit XML-style section for the model.
+`<Block />` is a transparent authoring component for deliberate prompt structure. It separates sections with one blank line (`"\n\n"`), collapses adjacent or nested Block boundaries so blank lines never stack into three or four newlines, and omits leading or trailing blank lines at the outer edge of a prompt or `<tag>` section. Add `tag` when the content should also become an explicit XML-style section for the model.
 
 ```tsx
 import { Agent, Block } from "@aml-jsx/sdk"
@@ -17,7 +17,7 @@ export default (
 )
 ```
 
-The Block above contributes actual newline characters and normalizes its section name to lowercase kebab-case:
+The Block above separates the section with single blank lines and normalizes its section name to lowercase kebab-case:
 
 ```text
 Review the implementation.
@@ -29,9 +29,56 @@ Report correctness findings before maintainability suggestions.
 Cite concrete evidence for every finding.
 ```
 
-## Multiline Markdown
+## Recommended pattern: `<Block>` with ``{multiline`...`}``
 
-TypeScript's JSX transform collapses whitespace in natural multiline text children before AML receives them. Add `multiline` to a Block with one direct template-literal string when headings, paragraphs, blank lines, or list boundaries are part of the prompt:
+For multiline Markdown prompts authored inside `.tsx` files, combine `<Block>` with the `` multiline`...` `` tagged template:
+
+```tsx
+import { Agent, Block, Include, multiline } from "@aml-jsx/sdk"
+
+const draftPath = "draft.md"
+const feedback = ["Fix headline attribution", "Remove unverified embed URL"]
+
+export default (
+  <Agent>
+    <Block tag="role">
+      {multiline`
+        # Review Brief
+
+        Review \`${draftPath}\` and return concrete findings.
+
+        ## Checklist
+
+        - Check behavior and edge cases
+        - Preserve verbatim quotes:
+          \`\`\`markdown
+          > Exact verbatim statement.
+          \`\`\`
+        - Open feedback:
+          ${feedback.map((item, index) => `${index + 1}. ${item}`).join("\n")}
+
+        ${(
+          <Block tag="reference">
+            <Include src="./guidelines.md" />
+          </Block>
+        )}
+      `}
+    </Block>
+  </Agent>
+)
+```
+
+AML recommends `<Block>` + ``{multiline`...`}`` over raw Markdown in JSX text or manual `{"\n"}` expressions for three reasons:
+
+1. **JSX compilation:** TypeScript, Oxc, esbuild, and Babel normalize `JSXText` according to React JSX rules before AML's runtime ever receives `children`—collapsing newlines and indentation into single spaces. JSX grammar also rejects raw `>` (Markdown blockquotes and `> [!NOTE]` callouts), `<`, and `{}` (JSON examples) as syntax errors.
+2. **Linters and formatters:** `oxfmt`, Prettier, `oxlint`, and ESLint treat plain JSX text as HTML prose and reflow headings, bullet lists, fenced code blocks, and `{"\n"}` runs into wrapped lines on save. Tagged template literals stay untouched while keeping full TypeScript type-checking and IDE autocomplete on `${...}` interpolations.
+3. **Runtime composition:** `<Block>` collapses adjacent and nested Block boundaries (including across [`<Parallel />`](/docs/reference/primitives/parallel/) branches) to one blank line with no leading or trailing blank lines at outer container or `<tag>` edges. `multiline` removes the opening and closing blank source lines plus shared TSX indentation, preserves deeper indentation, keeps interpolated AML components in place, and propagates line indentation onto continuation lines of multi-line interpolated values (so indented list items like `feedback` above stay aligned).
+
+The one trade-off inside a JS template literal is escaping backticks (`` \`word\` `` and ``\`\`\`markdown``). For long static prompts with heavy Markdown code blocks and no interpolation, keep them in plain `.md` files and load them verbatim with [`<Include src="..." />`](/docs/reference/primitives/include/).
+
+### `<Block multiline>` shorthand for static strings
+
+When a Block contains one static template-literal string without nested AML components, `<Block multiline>` applies the same dedentation rules without importing `multiline`:
 
 ```tsx
 import { Block } from "@aml-jsx/sdk"
@@ -51,53 +98,30 @@ function Instructions() {
 }
 ```
 
-This renders the authored structure without its surrounding TSX indentation:
+The braces and template literal are required: TypeScript collapses natural JSX text before `<Block>` receives it, so `<Block multiline>` without ``{`...`}`` cannot recover line breaks. The shorthand applies only to a direct string child; use ``{multiline`...`}`` whenever you interpolate AML components such as `<Include />` or nested `<Block />`.
 
-```text
-Review the change:
+## Boundary collapsing rules
 
-- Check behavior
-- Check tests
-- Check documentation
-```
-
-The Block removes an opening and closing blank source line plus the indentation shared by every non-blank line. It preserves additional indentation and intentional blank lines. The braces and template literal are required: TypeScript normalizes natural JSX text before AML receives it, so `<Block multiline>` cannot recover line breaks from an ordinary JSX text child. The convenience applies only to a direct template-literal string child; non-string children retain normal Block behavior.
-
-Use the `multiline` template tag when the text needs nested AML expressions. Unlike an ordinary template literal, the tag keeps interpolated values as renderables instead of stringifying them:
-
-```tsx
-import { Block, Include, multiline } from "@aml-jsx/sdk"
-
-const scope = "implementation"
-const checks = <Include src="./checks.md" />
-
-export default (
-  <Block>
-    {multiline`
-      Review ${scope}:
-
-      ${checks}
-    `}
-  </Block>
-)
-```
-
-Both forms use the same indentation rules. Use them only where source line structure is semantic; ordinary JSX text and sibling concatenation remain unchanged.
+- **Between content:** Adjacent `<Block>` siblings, nested `<Block>` boundaries, and blank lines adjacent to `<Block>` inside `multiline` collapse to one blank line (`"\n\n"`).
+- **Outer edges:** Leading and trailing `<Block>` boundaries at the start or end of `runtime.evaluate()`, an `<Agent>` prompt, `<System>`, `<FollowUp>`, or an enclosing `<Block tag="...">` emit no extra blank lines.
+- **Empty separator:** `<Block />`, or a Block with a direct `null`, `undefined`, or boolean child, acts as a single collapsing separator (`"\n\n"` between content, `""` at outer edges).
+- **Surrounding spaces:** Stray horizontal spaces immediately outside a Block boundary are trimmed (`first <Block>second</Block> third` renders `"first\n\nsecond\n\nthird"`), while intentional indentation inside `<Block>` content stays intact.
+- **Verbatim defaults:** Ordinary JSX text without `<Block>`, `<Include />` file bodies, `<File />` contents, and `<Script />` commands remain verbatim.
 
 ## Props
 
 | Prop        | Type            | Default  | Meaning                                                                                    |
 | ----------- | --------------- | -------- | ------------------------------------------------------------------------------------------ |
-| `children`  | `AmlRenderable` | empty    | Content placed between the leading and trailing blank lines.                               |
+| `children`  | `AmlRenderable` | empty    | Content separated by collapsing blank-line boundaries.                                     |
 | `multiline` | `boolean`       | `false`  | Dedent one direct string child while preserving its semantic line structure.               |
 | `tag`       | `string`        | untagged | Optional section name normalized to lowercase ASCII kebab-case and wrapped around content. |
 
-`tag="Personal Data"`, `tag="personal_data"`, and `tag="personal-data"` all render `<personal-data>`. Camel-case boundaries and runs of punctuation or whitespace become one hyphen, including `<` and `/`, so authored text cannot inject another XML-style tag. If no letters or digits remain, the Block stays untagged. AML does not trim or escape the children.
+`tag="Personal Data"`, `tag="personal_data"`, and `tag="personal-data"` all render `<personal-data>`. Camel-case boundaries and runs of punctuation or whitespace become one hyphen, including `<` and `/`, so authored text cannot inject another XML-style tag. If no letters or digits remain, the Block stays untagged. AML does not escape the children.
 
 ## Composition
 
-`<Block />` creates no evaluator primitive, lifecycle, capability scope, or control-flow boundary. Descriptors inside it retain their normal nearest owner, so a [`<Tool />`](/docs/reference/primitives/tool/) or [`<Skill />`](/docs/reference/primitives/skill/) inside a Block still belongs to the containing [`<Agent />`](/docs/reference/primitives/agent/).
+`<Block />` creates no lifecycle, capability scope, or control-flow boundary. Descriptors inside it retain their normal nearest owner, so a [`<Tool />`](/docs/reference/primitives/tool/), [`<System />`](/docs/reference/primitives/system/), or [`<Skill />`](/docs/reference/primitives/skill/) inside a Block still belongs to the containing [`<Agent />`](/docs/reference/primitives/agent/).
 
 Named Blocks are visible prompt delimiters, not message roles or security boundaries. A tag can help a model distinguish instructions, context, evidence, or output contracts, but it does not give that content higher priority or protect untrusted children.
 
-Use a Fragment when grouping alone is enough. Use `<Block />` when the exact blank-line serialization or named section is part of the authored prompt. Keep conditions, branching, ordinary iteration, and sequencing policy in TypeScript rather than adding control-flow meaning to this component.
+Use a Fragment when grouping alone is enough. Use `<Block />` (and ``{multiline`...`}`` for multi-line Markdown) when blank-line separation, Markdown line structure, or named sections are part of the authored prompt. Keep conditions, branching, ordinary iteration, and sequencing policy in TypeScript rather than adding control-flow meaning to this component.
