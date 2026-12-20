@@ -4,16 +4,19 @@ const AML_PRIMITIVE_KIND = Symbol.for("@aml-jsx/sdk/primitive-kind")
 /** Runtime-owned discriminator assigned to each built-in AML primitive. */
 type AmlPrimitiveKind =
   | "agent"
+  | "block"
   | "context"
   | "file"
   | "follow-up"
   | "include"
+  | "indent"
   | "loop"
   | "mcp"
   | "sandbox"
   | "script"
   | "skill"
   | "system"
+  | "text-entries"
   | "tool"
   | "workspace"
 
@@ -181,16 +184,19 @@ export class AmlNode<Props = Record<string, unknown>> {
     )[AML_PRIMITIVE_KIND]
 
     return kind === "agent" ||
+      kind === "block" ||
       kind === "context" ||
       kind === "file" ||
       kind === "follow-up" ||
       kind === "include" ||
+      kind === "indent" ||
       kind === "loop" ||
       kind === "mcp" ||
       kind === "sandbox" ||
       kind === "script" ||
       kind === "skill" ||
       kind === "system" ||
+      kind === "text-entries" ||
       kind === "tool" ||
       kind === "workspace"
       ? kind

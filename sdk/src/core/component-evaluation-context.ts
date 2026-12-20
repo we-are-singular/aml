@@ -7,12 +7,14 @@ import type { AmlTool } from "../components/tool/agent-tool.js"
 import type { AmlJsonValue } from "./aml-json-value.js"
 import type { AmlRenderable } from "./aml-node.js"
 import { EvaluationError } from "./evaluation-error.js"
+import type { TextEntry } from "./text-buffer.js"
 
 type NestedEvaluator = (
   value: AmlRenderable,
   schema: AmlModelSchema<unknown, unknown> | undefined,
   parentSpanId: string
 ) => Promise<unknown>
+type NestedEntriesEvaluator = (value: AmlRenderable, parentSpanId: string) => Promise<readonly TextEntry[]>
 type ToolCaller = (tool: AmlTool<never, unknown>, input: unknown) => Promise<AmlJsonValue>
 
 /** Runtime-owned application span capability carried by an active component. */
@@ -24,6 +26,7 @@ export type ApplicationSpanRunner = <Result>(
 interface ComponentEvaluationAuthority {
   active: boolean
   evaluate: NestedEvaluator | undefined
+  evaluateEntries: NestedEntriesEvaluator | undefined
   callTool: ToolCaller | undefined
   readonly pending: Set<Promise<unknown>>
 }
@@ -65,6 +68,21 @@ export class ComponentEvaluationContext {
     }
 
     return ComponentEvaluationContext.#track(binding.authority, evaluateNested(value, schema, binding.parentSpanId))
+  }
+
+  /**
+   * Evaluates a nested AML tree into raw structured text entries for internal
+   * combinators such as `<Parallel>` so `<Block>` boundaries survive concurrency.
+   */
+  static evaluateEntries(value: AmlRenderable): Promise<readonly TextEntry[]> {
+    const binding = ComponentEvaluationContext.#storage.getStore()
+    const evaluateNestedEntries = binding?.authority.evaluateEntries
+
+    if (binding === undefined || !binding.authority.active || evaluateNestedEntries === undefined) {
+      throw new EvaluationError("evaluate() is only available while an AML component is active")
+    }
+
+    return ComponentEvaluationContext.#track(binding.authority, evaluateNestedEntries(value, binding.parentSpanId))
   }
 
   /**
@@ -143,6 +161,7 @@ export class ComponentEvaluationContext {
   static async invoke(
     component: () => unknown,
     evaluateNested: NestedEvaluator,
+    evaluateNestedEntries: NestedEntriesEvaluator,
     contextScope: ContextScope,
     callTool: ToolCaller,
     parentSpanId: string,
@@ -151,6 +170,7 @@ export class ComponentEvaluationContext {
     const authority: ComponentEvaluationAuthority = {
       active: true,
       evaluate: evaluateNested,
+      evaluateEntries: evaluateNestedEntries,
       callTool,
       pending: new Set(),
     }
@@ -204,6 +224,7 @@ export class ComponentEvaluationContext {
       authority.active = false
       binding.contextScope = undefined
       authority.evaluate = undefined
+      authority.evaluateEntries = undefined
       authority.callTool = undefined
     }
 

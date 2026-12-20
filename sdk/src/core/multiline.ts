@@ -1,4 +1,16 @@
-import type { AmlRenderable } from "./aml-node.js"
+import { AmlNode, type AmlRenderable } from "./aml-node.js"
+
+/** Internal primitive props used to propagate multiline line indentation across resolved AML renderables. */
+export interface MultilineIndentProps {
+  readonly children: AmlRenderable
+  readonly indent: string
+}
+
+function MultilineIndent(_props: MultilineIndentProps): never {
+  throw new Error("MultilineIndent can only be evaluated by AmlRuntime")
+}
+
+AmlNode.markPrimitive(MultilineIndent, "indent")
 
 /**
  * Authors multiline prompt text without leaking surrounding TSX indentation.
@@ -6,7 +18,9 @@ import type { AmlRenderable } from "./aml-node.js"
  * The tag removes the first and last blank source lines and the indentation
  * shared by every non-blank line. Interpolated AML values retain their types
  * and authored positions so nodes, promises, and conditional content continue
- * through the normal evaluator rather than being stringified.
+ * through the normal evaluator rather than being stringified. When an
+ * interpolation sits on an indented line with only horizontal whitespace before
+ * it, continuation lines of its resolved output inherit that indentation.
  */
 export function multiline(strings: TemplateStringsArray, ...values: readonly AmlRenderable[]): AmlRenderable[] {
   // Dedentation must see the template as one document, including lines split by
@@ -26,7 +40,16 @@ export function multiline(strings: TemplateStringsArray, ...values: readonly Aml
     const marker = templateValueMarker(markerPrefix, valueIndex)
     const index = content.indexOf(marker, start)
     if (index > start) result.push(content.slice(start, index))
-    result.push(value)
+
+    const indent = leadingLineIndent(content, index)
+    if (indent.length > 0 && typeof value === "string") {
+      result.push(indentContinuationLines(value, indent))
+    } else if (indent.length > 0 && typeof value === "object" && value !== null) {
+      result.push(new AmlNode(MultilineIndent, { children: value, indent }))
+    } else {
+      result.push(value)
+    }
+
     start = index + marker.length
   }
 
@@ -56,6 +79,24 @@ export function dedentMultilineText(source: string): string {
   if (indentation === undefined) return ""
   if (indentation === 0) return lines.map(line => (line.trim().length === 0 ? "" : line)).join("\n")
   return lines.map(line => (line.trim().length === 0 ? "" : line.slice(indentation))).join("\n")
+}
+
+function leadingLineIndent(content: string, index: number): string {
+  const lineStart = content.lastIndexOf("\n", index - 1) + 1
+  const prefix = content.slice(lineStart, index)
+  return prefix.length > 0 && /^[ \t]+$/.test(prefix) ? prefix : ""
+}
+
+function indentContinuationLines(text: string, indent: string): string {
+  if (!text.includes("\n")) return text
+  const lines = text.split("\n")
+  for (let index = 1; index < lines.length; index += 1) {
+    const line = lines[index]
+    if (line !== undefined && line.length > 0) {
+      lines[index] = `${indent}${line}`
+    }
+  }
+  return lines.join("\n")
 }
 
 function uniqueTemplateMarkerPrefix(strings: TemplateStringsArray): string {

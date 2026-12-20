@@ -4,16 +4,19 @@ import { ContextRegistry } from "../context/context-registry.js"
 import type { ContextScope } from "../context/context-scope.js"
 import { AmlNode, type AmlRenderable } from "../../core/aml-node.js"
 import { EvaluationError } from "../../core/evaluation-error.js"
+import type { TextEntry } from "../../core/text-buffer.js"
 
 type NestedEvaluator = (
   value: AmlRenderable,
   schema: AmlModelSchema<unknown, unknown> | undefined,
   parentSpanId: string
 ) => Promise<unknown>
+type NestedEntriesEvaluator = (value: AmlRenderable, parentSpanId: string) => Promise<readonly TextEntry[]>
 type ComponentInvoker = (
   componentType: Function,
   component: () => unknown,
   evaluateNested: NestedEvaluator,
+  evaluateNestedEntries: NestedEntriesEvaluator,
   contextScope: ContextScope
 ) => Promise<unknown>
 
@@ -81,7 +84,8 @@ export class LoopAgentSelector {
       depth: number,
       activeAncestors: ReadonlySet<object>,
       contextScope: ContextScope,
-      parentSpanId: string
+      parentSpanId: string,
+      returnEntries?: boolean
     ) => Promise<unknown>
   ): Promise<LoopAgentSelection> {
     const activeValues = new Set(activeAncestors)
@@ -219,6 +223,16 @@ export class LoopAgentSelector {
               frame.contextScope,
               parentSpanId
             ),
+          async (nestedValue, parentSpanId) =>
+            (await evaluateNested(
+              nestedValue,
+              undefined,
+              nodeDepth,
+              new Set(activeValues),
+              frame.contextScope,
+              parentSpanId,
+              true
+            )) as readonly TextEntry[],
           frame.contextScope
         )
 

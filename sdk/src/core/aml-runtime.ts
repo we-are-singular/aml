@@ -7,6 +7,7 @@ import type { AgentProvider } from "../components/agent/agent-provider.js"
 import { AgentExecutor } from "../components/agent/agent-executor.js"
 import { ModelSchema } from "../components/agent/model-schema.js"
 import type { ValidatedAgentProvider } from "../components/agent/validate-agent-provider.js"
+import { type BlockProps, normalizeBlockTag } from "../components/block/block.js"
 import { type FileEvaluation, FileEvaluator } from "../components/file/file-evaluator.js"
 import { ActiveFilesystem } from "../components/file/active-filesystem.js"
 import type { FileProps } from "../components/file/file.js"
@@ -45,6 +46,8 @@ import { AmlEventBus } from "./aml-event-bus.js"
 import type { AmlEventListener, AmlEventName } from "./aml-event-subscriber.js"
 import { EvaluationContext } from "./evaluation-context.js"
 import { EvaluationError } from "./evaluation-error.js"
+import { dedentMultilineText, type MultilineIndentProps } from "./multiline.js"
+import { TextBuffer, type TextEntriesProps, type TextEntry } from "./text-buffer.js"
 import type { AmlTraceIdentity } from "./trace-identity.js"
 import { createTraceSummaryCollector, type TraceSummary } from "../observability/create-trace-summary-collector.js"
 import type { TraceSpan } from "../observability/trace-dispatcher.js"
@@ -54,7 +57,7 @@ import type { TraceErrorHandler, TraceSink } from "../observability/trace-sink.j
 // That distinction lets descriptors such as <Tool> and <System> mutate only the
 // nearest Agent plan while ordinary values preserve their authored position.
 interface TextTarget {
-  readonly chunks: string[]
+  readonly buffer: TextBuffer
   readonly contextScope: ContextScope
   readonly kind: "text"
   readonly parentSpanId: string | undefined
@@ -73,7 +76,7 @@ interface AgentTarget {
   readonly kind: "agent"
   readonly mcpServers: McpCollection
   readonly parentSpanId: string
-  readonly promptChunks: string[]
+  readonly promptBuffer: TextBuffer
   readonly sandbox: Readonly<SandboxSession> | undefined
   readonly skills: SkillCollection
   readonly staging: AgentFileStaging
@@ -194,6 +197,17 @@ interface CompleteSystemFrame {
   readonly target: TextTarget
 }
 
+interface CompleteBlockFrame {
+  readonly kind: "complete-block"
+  readonly tag: string | undefined
+  readonly target: ResolutionTarget
+}
+
+interface CompleteIndentFrame {
+  readonly kind: "complete-indent"
+  readonly target: ResolutionTarget
+}
+
 interface CompleteComponentFrame {
   readonly kind: "complete-component"
   readonly span: TraceSpan
@@ -202,9 +216,11 @@ interface CompleteComponentFrame {
 type EvaluationFrame =
   | ArrayFrame
   | CompleteAgentFrame
+  | CompleteBlockFrame
   | CompleteComponentFrame
   | CompleteFileFrame
   | CompleteFollowUpFrame
+  | CompleteIndentFrame
   | CompleteSandboxFrame
   | CompleteScriptFrame
   | CompleteSystemFrame
@@ -674,7 +690,8 @@ export class AmlRuntime {
     scope: EvaluationScope,
     schema: ModelSchema<unknown> | undefined,
     activeAncestors: ReadonlySet<object> = new Set(),
-    runtimeTool?: AgentJavaScriptTool
+    runtimeTool?: AgentJavaScriptTool,
+    returnEntries = false
   ): Promise<unknown> {
     const context = domain.context
     // Component-local evaluate() starts a new frame stack, but it remains on
@@ -695,7 +712,7 @@ export class AmlRuntime {
             schema,
           }
     const output: TextTarget = {
-      chunks: [],
+      buffer: new TextBuffer(),
       contextScope: scope.contextScope,
       kind: "text",
       parentSpanId: scope.parentSpanId,
@@ -732,6 +749,19 @@ export class AmlRuntime {
         if (frame.kind === "complete-component") {
           removeActiveTraceSpan(activeTraceSpans, frame.span)
           context.endTraceSpan(frame.span, "ok")
+          continue
+        }
+
+        if (frame.kind === "complete-block") {
+          if (frame.tag !== undefined) {
+            appendEntry(frame.target, { kind: "tag-close", tag: frame.tag })
+          }
+          appendEntry(frame.target, { kind: "block-end" })
+          continue
+        }
+
+        if (frame.kind === "complete-indent") {
+          appendEntry(frame.target, { kind: "indent-pop" })
           continue
         }
 
@@ -840,7 +870,7 @@ export class AmlRuntime {
           let text: string
 
           try {
-            text = frame.target.chunks.join("").trim()
+            text = frame.target.buffer.render().trim()
 
             if (text.length === 0) {
               throw new EvaluationError("<System> must resolve to non-empty text")
@@ -859,7 +889,7 @@ export class AmlRuntime {
         }
 
         if (frame.kind === "complete-follow-up") {
-          const text = frame.target.chunks.join("").trim()
+          const text = frame.target.buffer.render().trim()
 
           if (text.length === 0) {
             throw new EvaluationError("<FollowUp> must resolve to non-empty text")
@@ -871,7 +901,7 @@ export class AmlRuntime {
 
         if (frame.kind === "complete-file") {
           try {
-            await this.#fileEvaluator.complete(frame.plan, frame.text.chunks.join(""), context.signal)
+            await this.#fileEvaluator.complete(frame.plan, frame.text.buffer.render(), context.signal)
           } catch (error) {
             removeActiveTraceSpan(activeTraceSpans, frame.span)
             context.failTraceSpan(frame.span, error)
@@ -887,7 +917,7 @@ export class AmlRuntime {
           let result: Readonly<{ exitCode: number; stderr: string; stdout: string }>
 
           try {
-            result = await this.#scriptEvaluator.complete(frame.plan, frame.text.chunks.join(""), context.signal)
+            result = await this.#scriptEvaluator.complete(frame.plan, frame.text.buffer.render(), context.signal)
             appendText(frame.target, result.stdout)
           } catch (error) {
             removeActiveTraceSpan(activeTraceSpans, frame.span)
@@ -912,7 +942,7 @@ export class AmlRuntime {
             followUps: frame.plan.followUps,
             mcpServers: frame.plan.mcpServers.values(),
             ...(frame.schema === undefined ? {} : { output: frame.schema }),
-            prompt: frame.plan.promptChunks.join(""),
+            prompt: frame.plan.promptBuffer.render(),
             provider: frame.provider,
             props: frame.props,
             sandbox: frame.sandbox,
@@ -1065,7 +1095,7 @@ export class AmlRuntime {
               kind: "agent",
               mcpServers: new McpCollection(this.#allowedMcpServers),
               parentSpanId: trace.spanId,
-              promptChunks: [],
+              promptBuffer: new TextBuffer(),
               sandbox: frame.target.sandbox,
               skills: new SkillCollection(),
               staging,
@@ -1155,7 +1185,7 @@ export class AmlRuntime {
                   new Set(activeValues),
                   frame.target.contextScope,
                   context.signal,
-                  async (componentType, component, evaluateNested, contextScope) => {
+                  async (componentType, component, evaluateNested, evaluateNestedEntries, contextScope) => {
                     const componentTrace = context.createObservationTrace(trace.spanId)
                     const componentSpan = context.startTraceSpan(
                       componentTrace,
@@ -1167,6 +1197,7 @@ export class AmlRuntime {
                       const output = await ComponentEvaluationContext.invoke(
                         component,
                         evaluateNested,
+                        evaluateNestedEntries,
                         contextScope,
                         (tool, input) => this.#callTool(tool, input, context, componentTrace),
                         componentTrace.spanId,
@@ -1179,7 +1210,15 @@ export class AmlRuntime {
                       throw error
                     }
                   },
-                  async (nestedValue, nestedSchema, nestedDepth, nestedAncestors, nestedContextScope, parentSpanId) => {
+                  async (
+                    nestedValue,
+                    nestedSchema,
+                    nestedDepth,
+                    nestedAncestors,
+                    nestedContextScope,
+                    parentSpanId,
+                    returnEntries = false
+                  ) => {
                     const modelSchema = nestedSchema === undefined ? undefined : new ModelSchema(nestedSchema)
 
                     return await this.#evaluateInDomain(
@@ -1194,7 +1233,9 @@ export class AmlRuntime {
                         workspace: frame.target.workspace,
                       },
                       modelSchema,
-                      nestedAncestors
+                      nestedAncestors,
+                      undefined,
+                      returnEntries
                     )
                   }
                 )
@@ -1242,7 +1283,7 @@ export class AmlRuntime {
 
             const props = current.props as Readonly<FollowUpProps>
             const followUpTarget: TextTarget = {
-              chunks: [],
+              buffer: new TextBuffer(),
               contextScope: frame.target.contextScope,
               kind: "text",
               parentSpanId: frame.target.parentSpanId,
@@ -1330,7 +1371,7 @@ export class AmlRuntime {
             const trace = context.createTrace(frame.target.parentSpanId)
             const span = context.startTraceSpan(trace, "file", "File", { path: plan.path })
             const fileTarget: TextTarget = {
-              chunks: [],
+              buffer: new TextBuffer(),
               contextScope: frame.target.contextScope,
               kind: "text",
               parentSpanId: trace.spanId,
@@ -1371,7 +1412,7 @@ export class AmlRuntime {
               ...(plan.kind === "command" ? { command: plan.command } : { shell: plan.shell }),
             })
             const scriptTarget: TextTarget = {
-              chunks: [],
+              buffer: new TextBuffer(),
               contextScope: frame.target.contextScope,
               kind: "text",
               parentSpanId: trace.spanId,
@@ -1567,7 +1608,7 @@ export class AmlRuntime {
               index: frame.target.systemFragments.length + 1,
             })
             const systemTarget: TextTarget = {
-              chunks: [],
+              buffer: new TextBuffer(),
               contextScope: frame.target.contextScope,
               kind: "text",
               parentSpanId: trace.spanId,
@@ -1593,6 +1634,66 @@ export class AmlRuntime {
               target: systemTarget,
               value: props.children,
             })
+            continue
+          }
+
+          // <Block> emits collapsing blank-line boundaries and optional section
+          // tags into the active target without creating a new scope.
+          if (primitiveKind === "block") {
+            const props = current.props as Readonly<BlockProps>
+            const children = props.children
+
+            if (children === null || children === undefined || typeof children === "boolean") {
+              appendEntry(frame.target, { kind: "block-end" })
+              continue
+            }
+
+            const content =
+              props.multiline === true && typeof children === "string" ? dedentMultilineText(children) : children
+            const normalizedTag = props.tag === undefined ? undefined : normalizeBlockTag(props.tag)
+            const sectionTag = normalizedTag !== undefined && normalizedTag.length > 0 ? normalizedTag : undefined
+
+            appendEntry(frame.target, { kind: "block-start" })
+            if (sectionTag !== undefined) {
+              appendEntry(frame.target, { kind: "tag-open", tag: sectionTag })
+            }
+
+            activeValues.add(current)
+            frames.push({ kind: "release", value: current })
+            frames.push({ kind: "complete-block", tag: sectionTag, target: frame.target })
+            frames.push({
+              depth: nodeDepth,
+              kind: "resolve",
+              target: frame.target,
+              value: content,
+            })
+            continue
+          }
+
+          // Internal indent scope emitted by multiline`...` for indented
+          // non-string interpolations. Descriptors keep their active target.
+          if (primitiveKind === "indent") {
+            const props = current.props as Readonly<MultilineIndentProps>
+            appendEntry(frame.target, { kind: "indent-push", indent: props.indent })
+            activeValues.add(current)
+            frames.push({ kind: "release", value: current })
+            frames.push({ kind: "complete-indent", target: frame.target })
+            frames.push({
+              depth: nodeDepth,
+              kind: "resolve",
+              target: frame.target,
+              value: props.children,
+            })
+            continue
+          }
+
+          // Internal pre-evaluated entry sequence emitted by <Parallel> so
+          // <Block> boundaries collapse across concurrent branches.
+          if (primitiveKind === "text-entries") {
+            const props = current.props as Readonly<TextEntriesProps>
+            for (const entry of props.entries) {
+              appendEntry(frame.target, entry)
+            }
             continue
           }
 
@@ -1629,6 +1730,26 @@ export class AmlRuntime {
                   modelSchema,
                   new Set(activeValues)
                 )
+              },
+              async (nestedValue, parentSpanId) => {
+                context.signal.throwIfAborted()
+
+                return (await this.#evaluateInDomain(
+                  nestedValue,
+                  domain,
+                  {
+                    contextScope: frame.target.contextScope,
+                    depth: nodeDepth,
+                    parentSpanId,
+                    sandbox: frame.target.sandbox,
+                    staging: frame.target.staging,
+                    workspace: frame.target.workspace,
+                  },
+                  undefined,
+                  new Set(activeValues),
+                  undefined,
+                  true
+                )) as readonly TextEntry[]
               },
               frame.target.contextScope,
               (tool, input) => this.#callTool(tool, input, context, trace),
@@ -1758,7 +1879,11 @@ export class AmlRuntime {
       return structured.result
     }
 
-    return output.chunks.join("")
+    if (returnEntries) {
+      return output.buffer.entries()
+    }
+
+    return output.buffer.render()
   }
   /**
    * Executes application-invoked Tools through the registered SDK port and the
@@ -1816,31 +1941,55 @@ export class AmlRuntime {
 }
 
 /**
- * Appends text through the channel selected by one resolution target.
+ * Appends literal text through the channel selected by one resolution target.
  */
 function appendText(target: ResolutionTarget, value: string): void {
+  appendEntry(target, { kind: "text", value })
+}
+
+/**
+ * Appends one text or block-boundary entry through the active resolution target.
+ */
+function appendEntry(target: ResolutionTarget, entry: TextEntry): void {
   if (target.kind === "agent") {
-    // FollowUps are a trailing message section. Formatting whitespace between
-    // descriptors is harmless, but later initial-prompt text is ambiguous.
+    // FollowUps are a trailing message section. Formatting whitespace and
+    // empty block separators between descriptors are harmless, but later
+    // initial-prompt text or section tags are ambiguous.
     if (target.followUps.length > 0) {
-      if (value.trim().length > 0) {
+      if (entry.kind === "text") {
+        if (entry.value.trim().length > 0) {
+          throw new EvaluationError("non-whitespace Agent text cannot follow <FollowUp>")
+        }
+
+        return
+      }
+
+      if (entry.kind === "tag-open" || entry.kind === "tag-close") {
         throw new EvaluationError("non-whitespace Agent text cannot follow <FollowUp>")
       }
 
       return
     }
 
-    target.promptChunks.push(value)
+    target.promptBuffer.append(entry)
     return
   }
 
   // Structured evaluation returns an Agent's typed value, so adjacent rendered
-  // text would create a second incompatible result channel.
-  if (target.structured !== undefined && target.source === "evaluation" && value.length > 0) {
+  // text or block sections would create a second incompatible result channel.
+  if (
+    target.structured !== undefined &&
+    target.source === "evaluation" &&
+    (entry.kind === "tag-open" ||
+      entry.kind === "tag-close" ||
+      entry.kind === "block-start" ||
+      entry.kind === "block-end" ||
+      (entry.kind === "text" && entry.value.length > 0))
+  ) {
     throw new EvaluationError("Structured evaluate() cannot include text outside its <Agent>")
   }
 
-  target.chunks.push(value)
+  target.buffer.append(entry)
 }
 
 /**

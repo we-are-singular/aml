@@ -1,6 +1,7 @@
-import type { AmlRenderable } from "../../core/aml-node.js"
-import { evaluate } from "../../core/evaluate.js"
+import type { AmlNode, AmlRenderable } from "../../core/aml-node.js"
+import { ComponentEvaluationContext } from "../../core/component-evaluation-context.js"
 import { EvaluationError } from "../../core/evaluation-error.js"
+import { createTextEntriesNode, type TextEntry } from "../../core/text-buffer.js"
 
 /** Independent AML branches evaluated concurrently in authored order. */
 export interface ParallelProps {
@@ -44,17 +45,17 @@ export class ParallelError extends Error {
  * branch cleanup and then throws one `ParallelError` when any branch failed;
  * successful side effects are not rolled back.
  */
-export async function Parallel({ children }: ParallelProps): Promise<readonly string[]> {
+export async function Parallel({ children }: ParallelProps): Promise<AmlNode> {
   const branches = flattenBranches(children)
-  const settled = await Promise.allSettled(branches.map(branch => evaluate(branch)))
+  const settled = await Promise.allSettled(branches.map(branch => ComponentEvaluationContext.evaluateEntries(branch)))
   const failures: ParallelFailure[] = []
-  const output: string[] = []
+  const output: TextEntry[] = []
 
   for (const [branchIndex, result] of settled.entries()) {
     if (result.status === "rejected") {
       failures.push({ branchIndex, cause: result.reason })
     } else {
-      output.push(result.value)
+      output.push(...result.value)
     }
   }
 
@@ -62,7 +63,7 @@ export async function Parallel({ children }: ParallelProps): Promise<readonly st
     throw new ParallelError(failures)
   }
 
-  return output
+  return createTextEntriesNode(output)
 }
 
 /** Flattens JSX child arrays while retaining fragments as explicit groups. */

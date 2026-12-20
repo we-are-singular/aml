@@ -25,11 +25,11 @@ describe("multiline", () => {
         </Block>
       )
     ).resolves.toBe(
-      "\n\n# Review\n\nReview the change:\n\n- Check behavior\n- Check tests\n- Check documentation\n\n1. Record findings\n2. Summarize the result\n\n"
+      "# Review\n\nReview the change:\n\n- Check behavior\n- Check tests\n- Check documentation\n\n1. Record findings\n2. Summarize the result"
     )
   })
 
-  it("keeps nested AML expressions in their authored positions", async () => {
+  it("keeps nested AML expressions in their authored positions without stacking blank lines", async () => {
     const priority = "correctness"
 
     await expect(
@@ -45,7 +45,7 @@ describe("multiline", () => {
         </Block>
       )
     ).resolves.toBe(
-      "\n\n<review-plan>\n## Priority\n\nCheck correctness first.\n\n\n\n<evidence>\nCapture exact file and line references.\n</evidence>\n\n\n</review-plan>\n\n"
+      "<review-plan>\n## Priority\n\nCheck correctness first.\n\n<evidence>\nCapture exact file and line references.\n</evidence>\n</review-plan>"
     )
   })
 
@@ -111,6 +111,22 @@ describe("multiline", () => {
     ).resolves.toBe("- Check behavior\n  - Check nested behavior\n\n    const result = true")
   })
 
+  it("propagates line indentation across multi-line string and component interpolations", async () => {
+    const feedback = ["1. Fix headline", "2. Remove unverified URL"].join("\n")
+    const AsyncChecklist = async () => "First check\n\nSecond check"
+
+    await expect(
+      new AmlRuntime().evaluate(multiline`
+        - Feedback:
+          ${feedback}
+        - Async notes:
+          ${<AsyncChecklist />}
+      `)
+    ).resolves.toBe(
+      "- Feedback:\n  1. Fix headline\n  2. Remove unverified URL\n- Async notes:\n  First check\n\n  Second check"
+    )
+  })
+
   it.each([
     ["empty", multiline``, ""],
     ["whitespace-only", multiline`\n    \n`, ""],
@@ -124,18 +140,18 @@ describe("multiline", () => {
     const second = Promise.resolve("second")
 
     await expect(new AmlRuntime().evaluate(multiline`${first}${second} third ${"fourth"}`)).resolves.toBe(
-      "\n\nfirst\n\nsecond third fourth"
+      "first\n\nsecond third fourth"
     )
   })
 
-  it("preserves an interpolation on an otherwise empty indented line", async () => {
+  it("collapses an interpolated Block on an otherwise empty indented line", async () => {
     await expect(
       new AmlRuntime().evaluate(multiline`
         before
         ${<Block>inside</Block>}
         after
       `)
-    ).resolves.toBe("before\n\n\ninside\n\n\nafter")
+    ).resolves.toBe("before\n\ninside\n\nafter")
   })
 
   it("does not confuse marker-like authored text with interpolation markers", async () => {
@@ -157,7 +173,7 @@ describe("multiline", () => {
           - Check tests
         `}</Block>
       )
-    ).resolves.toBe("\n\nReview the change:\n\n- Check behavior\n- Check tests\n\n")
+    ).resolves.toBe("Review the change:\n\n- Check behavior\n- Check tests")
   })
 
   it("uses the same dedentation for the tag and Block convenience prop", async () => {
@@ -183,16 +199,10 @@ describe("multiline", () => {
           before<Block>nested</Block>after
         </Block>
       )
-    ).resolves.toBe("\n\nbefore\n\nnested\n\nafter\n\n")
+    ).resolves.toBe("before\n\nnested\n\nafter")
   })
 
-  it("does not change ordinary JSX sibling concatenation", async () => {
-    await expect(
-      new AmlRuntime().evaluate(
-        <>
-          first <Block>second</Block> third
-        </>
-      )
-    ).resolves.toBe("first \n\nsecond\n\n third")
+  it("keeps ordinary non-Block JSX sibling concatenation verbatim", async () => {
+    await expect(new AmlRuntime().evaluate(<>first {"second"} third</>)).resolves.toBe("first second third")
   })
 })

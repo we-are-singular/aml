@@ -1,9 +1,8 @@
-import type { AmlRenderable } from "../../core/aml-node.js"
-import { dedentMultilineText } from "../../core/multiline.js"
+import { AmlNode, type AmlRenderable } from "../../core/aml-node.js"
 
-/** Exact blank-line separation and optional named prompt section. */
+/** Blank-line block separation and optional named prompt section. */
 export interface BlockProps {
-  /** Content preserved between two leading and two trailing newline characters. AML-empty markers count as no children. */
+  /** Content separated from surrounding text by a collapsed blank line. AML-empty markers count as no children. */
   readonly children?: AmlRenderable
 
   /**
@@ -25,26 +24,22 @@ export interface BlockProps {
 /**
  * Adds deliberate Markdown block separation without creating a runtime scope.
  *
- * An empty Block, including one with a direct boolean or nullish child, is one
- * `"\n\n"` separator. A Block with children returns the transparent sequence
- * `"\n\n"`, children, `"\n\n"` so descriptors retain their existing nearest
- * Agent or resource owner. When `tag` is present, the children are additionally
- * wrapped in one kebab-cased XML-style section. With `multiline`, a direct
- * template-literal string child is dedented before the separators are added.
+ * Adjacent Blocks collapse to one blank line (`"\n\n"`), and leading or
+ * trailing Block boundaries at the outer edge of an evaluation, Agent prompt,
+ * System fragment, FollowUp, or enclosing tagged Block emit no extra blank
+ * lines. Descriptors inside Block retain their existing nearest Agent or
+ * resource owner. When `tag` is present, non-empty children are wrapped in one
+ * kebab-cased XML-style section. With `multiline`, a direct template-literal
+ * string child is dedented before rendering.
  */
-export function Block({ children, multiline = false, tag }: BlockProps): AmlRenderable {
-  if (children === null || children === undefined || typeof children === "boolean") return "\n\n"
-
-  const content = multiline && typeof children === "string" ? dedentMultilineText(children) : children
-  const sectionTag = tag === undefined ? undefined : normalizeBlockTag(tag)
-  if (sectionTag === undefined || sectionTag.length === 0) {
-    return ["\n\n", content, "\n\n"]
-  }
-
-  return ["\n\n", `<${sectionTag}>\n`, content, `\n</${sectionTag}>`, "\n\n"]
+export function Block(_props: BlockProps): AmlRenderable {
+  throw new Error("<Block> can only be evaluated by AmlRuntime")
 }
 
-function normalizeBlockTag(tag: string): string {
+AmlNode.markPrimitive(Block, "block")
+
+/** Normalizes a Block section tag to lowercase ASCII kebab-case, neutralizing angle brackets and punctuation. */
+export function normalizeBlockTag(tag: string): string {
   return tag
     .trim()
     .replace(/([a-z\d])([A-Z])/g, "$1-$2")
