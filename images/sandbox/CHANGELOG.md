@@ -1,5 +1,19 @@
 # Changelog
 
+## Next release
+
+Node.js 26.15.1 security runtime.
+
+The Sandbox image moves from Node.js 26.14.0 to 26.15.1, so every variant ships the fix for the critical [`JSON.parse()` vulnerability](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability). The image's Agent runtimes, image contract, and documented workflows are unchanged.
+
+- **Patched Node.js runtime.** The Dockerfile's build stage is pinned to the `node:26.15.1-bookworm-slim` digest. The runtime stage copies Node.js from that stage, so every variant (`full`, `claude`, `codex`, `copilot`, `glm`, `opencode`, and `pi`) gets the patched runtime. In Node.js 26.15.0 and earlier, a malformed JSON document can corrupt memory inside `JSON.parse()`, which allows a crash or remote code execution even when the caller catches the error (CVE-2026-143945).
+- **Patched `hono` in the shipped runtime.** The image package overrides `hono` from 4.13.23 to 4.13.27 to clear the `npm audit` gate (GHSA-fchq-xxfc-3c5m, low severity). The advisory is about the AWS Lambda adapters.
+
+### Commits
+
+- `build(root): update node 26 runtime to 26.15.1`
+- `fix(deps): clear the hono, domutils, es-toolkit, parse5 and postcss advisories`
+
 ## 0.7.1
 
 Embedded SDK observability and patched semver.
