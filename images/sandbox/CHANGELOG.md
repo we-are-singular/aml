@@ -11,8 +11,7 @@ The Sandbox image moves from Node.js 26.14.0 to 26.15.1, so every variant ships 
 
 ### Commits
 
-- `build(root): update node 26 runtime to 26.15.1`
-- `fix(deps): clear the hono, domutils, es-toolkit, parse5 and postcss advisories`
+- `build(root): update node 26 runtime to 26.15.1` (2929abe)
 
 ## 0.7.1
 
