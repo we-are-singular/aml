@@ -8,9 +8,12 @@ import { Loop } from "../src/components/loop/loop.js"
 import { Sandbox } from "../src/components/sandbox/sandbox.js"
 import { System } from "../src/components/system/system.js"
 import { Workspace } from "../src/components/workspace/workspace.js"
+import { AmlRunError } from "../src/core/aml-run-error.js"
 import type { AmlRenderable } from "../src/core/aml-node.js"
 import { AmlRuntime } from "../src/core/aml-runtime.js"
+import { EvaluationError } from "../src/core/evaluation-error.js"
 import { evaluate } from "../src/core/evaluate.js"
+import { withTraceSpan } from "../src/observability/with-trace-span.js"
 import { DeterministicAgentProvider } from "../src/testing/deterministic-agent-provider.js"
 import { DeterministicSandboxProvider } from "../src/testing/deterministic-sandbox-provider.js"
 import { DeterministicWorkspaceProvider } from "../src/testing/deterministic-workspace-provider.js"
@@ -545,5 +548,246 @@ describe("AmlRuntime.evaluate() and AmlRuntime.run() options", () => {
     await expect(new AmlRuntime().evaluate("plain", { trace: "invalid" as never })).rejects.toThrow(
       "trace must be a function"
     )
+    await expect(new AmlRuntime().run("plain", { trace: "invalid" as never })).rejects.toThrow(TypeError)
+  })
+
+  it("rejects with AmlRunError carrying runId, error summary, and cause when runtime.run() fails mid-run", async () => {
+    const providerFailure = new Error("upstream 503")
+    const provider = new DeterministicAgentProvider({
+      respond(_request, _context, callIndex) {
+        if (callIndex === 1) throw providerFailure
+        return { text: "prepared" }
+      },
+    })
+    const runtime = new AmlRuntime({ agentProvider: provider })
+    const startedRunIds: string[] = []
+    runtime.on("start", event => {
+      startedRunIds.push(event.runId)
+    })
+
+    async function Workflow() {
+      const prepared = await withTraceSpan("phase.prepare", async () => await evaluate(<Agent>step 1</Agent>))
+      return <Agent>{prepared}</Agent>
+    }
+
+    let caught: unknown
+    try {
+      await runtime.run(<Workflow />)
+    } catch (error) {
+      caught = error
+    }
+
+    expect(AmlRunError.is(caught)).toBe(true)
+    if (!AmlRunError.is(caught)) throw new Error("expected AmlRunError")
+
+    expect(caught).toBeInstanceOf(AmlRunError)
+    expect(caught.name).toBe("AmlRunError")
+    expect(caught.message).toContain("AML run failed")
+    expect(caught.message).toContain("upstream 503")
+    expect(caught.cause).toBeInstanceOf(EvaluationError)
+    expect((caught.cause as EvaluationError).cause).toBe(providerFailure)
+    expect(caught.runId).toBe(startedRunIds[0])
+    expect(caught.summary.runId).toBe(caught.runId)
+    expect(caught.summary.status).toBe("error")
+    expect(caught.summary.durationMs).toBeGreaterThanOrEqual(0)
+    expect(caught.summary.applicationSpans["phase.prepare"]?.count).toBe(1)
+  })
+
+  it("preserves primitive cancellation reasons on AmlRunError.cause while keeping evaluate() unwrapped", async () => {
+    let releaseFirst: () => void = () => undefined
+    const firstEntered = new Promise<void>(resolve => {
+      releaseFirst = resolve
+    })
+    let resumeFirst: () => void = () => undefined
+    const firstGate = new Promise<void>(resolve => {
+      resumeFirst = resolve
+    })
+
+    async function PausingFirst() {
+      releaseFirst()
+      await firstGate
+      return "done"
+    }
+
+    const runController = new AbortController()
+    const runPending = new AmlRuntime().run([<PausingFirst />, "next"], { signal: runController.signal })
+    await firstEntered
+    runController.abort("user-cancelled")
+    resumeFirst()
+
+    let runCaught: unknown
+    try {
+      await runPending
+    } catch (error) {
+      runCaught = error
+    }
+
+    expect(AmlRunError.is(runCaught)).toBe(true)
+    if (!AmlRunError.is(runCaught)) throw new Error("expected AmlRunError")
+    expect(runCaught.cause).toBe("user-cancelled")
+    expect(runCaught.message).toBe("AML run failed")
+    expect(runCaught.summary.status).toBe("error")
+    expect(runCaught.summary.runId).toBe(runCaught.runId)
+
+    let releaseSecond: () => void = () => undefined
+    const secondEntered = new Promise<void>(resolve => {
+      releaseSecond = resolve
+    })
+    let resumeSecond: () => void = () => undefined
+    const secondGate = new Promise<void>(resolve => {
+      resumeSecond = resolve
+    })
+
+    async function PausingSecond() {
+      releaseSecond()
+      await secondGate
+      return "done"
+    }
+
+    const evalController = new AbortController()
+    const evalPending = new AmlRuntime().evaluate([<PausingSecond />, "next"], { signal: evalController.signal })
+    await secondEntered
+    evalController.abort("user-cancelled")
+    resumeSecond()
+    await expect(evalPending).rejects.toBe("user-cancelled")
+  })
+
+  it("wraps finish-listener failures and combined AggregateError in AmlRunError", async () => {
+    const finishFailure = new Error("finish flush failed")
+    const runtime = new AmlRuntime({ agentProvider: new DeterministicAgentProvider() })
+    runtime.once("finish", () => {
+      throw finishFailure
+    })
+
+    async function MeasuredOk() {
+      return await withTraceSpan("phase.work", async () => await evaluate(<Agent>ok</Agent>))
+    }
+
+    let finishOnlyCaught: unknown
+    try {
+      await runtime.run(<MeasuredOk />)
+    } catch (error) {
+      finishOnlyCaught = error
+    }
+
+    expect(AmlRunError.is(finishOnlyCaught)).toBe(true)
+    if (!AmlRunError.is(finishOnlyCaught)) throw new Error("expected AmlRunError")
+    expect(finishOnlyCaught.cause).toBe(finishFailure)
+    expect(finishOnlyCaught.summary.status).toBe("error")
+    expect(finishOnlyCaught.summary.applicationSpans["phase.work"]?.count).toBe(1)
+
+    const evalFailure = new Error("body failed")
+    const failingRuntime = new AmlRuntime({
+      agentProvider: new DeterministicAgentProvider({
+        respond() {
+          throw evalFailure
+        },
+      }),
+    })
+    failingRuntime.once("finish", () => {
+      throw finishFailure
+    })
+
+    let combinedCaught: unknown
+    try {
+      await failingRuntime.run(<Agent>boom</Agent>)
+    } catch (error) {
+      combinedCaught = error
+    }
+
+    expect(AmlRunError.is(combinedCaught)).toBe(true)
+    if (!AmlRunError.is(combinedCaught)) throw new Error("expected AmlRunError")
+    expect(combinedCaught.cause).toBeInstanceOf(AggregateError)
+    const aggregate = combinedCaught.cause as AggregateError
+    expect(aggregate.errors).toHaveLength(2)
+    expect(aggregate.errors[0]).toBeInstanceOf(EvaluationError)
+    expect((aggregate.errors[0] as EvaluationError).cause).toBe(evalFailure)
+    expect(aggregate.errors[1]).toBe(finishFailure)
+    expect(combinedCaught.summary.status).toBe("error")
+  })
+
+  it("leaves pre-start runtime.run() failures unwrapped and isolates concurrent success and failure", async () => {
+    const aborted = new AbortController()
+    const preAbortReason = new Error("already aborted")
+    aborted.abort(preAbortReason)
+
+    await expect(new AmlRuntime().run("plain", { signal: aborted.signal })).rejects.toBe(preAbortReason)
+
+    const startFailure = new Error("start hook failed")
+    const hookRuntime = new AmlRuntime()
+    hookRuntime.once("start", () => {
+      throw startFailure
+    })
+    await expect(hookRuntime.run("plain")).rejects.toBe(startFailure)
+
+    const concurrentRuntime = new AmlRuntime({
+      agentProvider: new DeterministicAgentProvider({
+        respond: async request => {
+          await new Promise(resolve => setTimeout(resolve, 10))
+          if (request.prompt === "fail") throw new Error("branch failed")
+          return { text: "succeeded" }
+        },
+      }),
+    })
+
+    async function Branch({ label }: { readonly label: string }) {
+      return await withTraceSpan(`branch.${label}`, async () => await evaluate(<Agent>{label}</Agent>))
+    }
+
+    const [okResult, failedResult] = await Promise.allSettled([
+      concurrentRuntime.run(<Branch label="ok" />),
+      concurrentRuntime.run(<Branch label="fail" />),
+    ])
+
+    expect(okResult.status).toBe("fulfilled")
+    expect(failedResult.status).toBe("rejected")
+    if (okResult.status !== "fulfilled" || failedResult.status !== "rejected") throw new Error("unexpected settlement")
+
+    expect(okResult.value.output).toBe("succeeded")
+    expect(okResult.value.summary.status).toBe("ok")
+    expect(okResult.value.summary.applicationSpans["branch.ok"]?.count).toBe(1)
+    expect(okResult.value.summary.applicationSpans["branch.fail"]).toBeUndefined()
+    expect(AmlRunError.is(failedResult.reason)).toBe(true)
+    if (!AmlRunError.is(failedResult.reason)) throw new Error("expected AmlRunError")
+    expect(failedResult.reason.runId).not.toBe(okResult.value.runId)
+    expect(failedResult.reason.summary.status).toBe("error")
+    expect(failedResult.reason.summary.applicationSpans["branch.fail"]?.count).toBe(1)
+    expect(failedResult.reason.summary.applicationSpans["branch.ok"]).toBeUndefined()
+  })
+
+  it("recognizes AmlRunError structurally across copies and rejects invalid or hostile values", () => {
+    const crossCopy = Object.defineProperty(
+      { runId: "run-1", summary: { runId: "run-1" } },
+      Symbol.for("@aml-jsx/sdk/aml-run-error"),
+      { value: true }
+    )
+    const hostile = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("hostile getter")
+        },
+      }
+    )
+
+    expect(AmlRunError.is(crossCopy)).toBe(true)
+    expect(AmlRunError.is(null)).toBe(false)
+    expect(AmlRunError.is("error")).toBe(false)
+    expect(AmlRunError.is(new Error("plain"))).toBe(false)
+    expect(
+      AmlRunError.is(
+        Object.defineProperty({ runId: 123, summary: { runId: "run-1" } }, Symbol.for("@aml-jsx/sdk/aml-run-error"), {
+          value: true,
+        })
+      )
+    ).toBe(false)
+    expect(
+      AmlRunError.is(
+        Object.defineProperty({ runId: "run-1", summary: null }, Symbol.for("@aml-jsx/sdk/aml-run-error"), {
+          value: true,
+        })
+      )
+    ).toBe(false)
+    expect(AmlRunError.is(hostile)).toBe(false)
   })
 })

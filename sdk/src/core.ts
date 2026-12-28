@@ -155,6 +155,7 @@ export { ToolOutputError } from "./components/tool/tool-output-error.js"
 export type { AmlJsonValue } from "./core/aml-json-value.js"
 export type { AML, AmlRenderable } from "./core/aml-node.js"
 export { multiline } from "./core/multiline.js"
+export { AmlRunError, type AmlRunErrorOptions } from "./core/aml-run-error.js"
 export {
   AmlRuntime,
   type AmlEvaluationOptions,
