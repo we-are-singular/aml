@@ -1,13 +1,17 @@
 # Changelog
 
-## Next release
+## 0.8.0
 
-Node.js 26.15.1 security runtime.
+Patched Node.js and Hono security runtime.
 
-The Sandbox image moves from Node.js 26.14.0 to 26.15.1, so every variant ships the fix for the critical [`JSON.parse()` vulnerability](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability). The image's Agent runtimes, image contract, and documented workflows are unchanged.
+The Sandbox image moves from Node.js 26.14.0 to 26.15.1, so every variant ships the fix for a critical [`JSON.parse()`](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability) memory-corruption vulnerability. The shipped runtime also moves `hono` from 4.13.23 to 4.13.27 to clear a low-severity AWS Lambda adapter advisory. Agent runtimes, image variants, commands, and documented workflows are unchanged.
 
-- **Patched Node.js runtime.** The Dockerfile's build stage is pinned to the `node:26.15.1-bookworm-slim` digest. The runtime stage copies Node.js from that stage, so every variant (`full`, `claude`, `codex`, `copilot`, `glm`, `opencode`, and `pi`) gets the patched runtime. In Node.js 26.15.0 and earlier, a malformed JSON document can corrupt memory inside `JSON.parse()`, which allows a crash or remote code execution even when the caller catches the error (CVE-2026-143945).
-- **Patched `hono` in the shipped runtime.** The image package overrides `hono` from 4.13.23 to 4.13.27 to clear the `npm audit` gate (GHSA-fchq-xxfc-3c5m, low severity). The advisory is about the AWS Lambda adapters.
+- **Patched Node.js runtime across all variants.** The Dockerfile build stage is pinned to the `node:26.15.1-bookworm-slim` digest, and the runtime stage copies Node.js from it, so `full`, `claude`, `codex`, `copilot`, `glm`, `opencode`, and `pi` all receive the patched runtime. Node.js 26.15.0 and earlier can corrupt memory inside `JSON.parse()` on a malformed document, allowing a crash or remote code execution even when the caller catches the error (CVE-2026-143945).
+- **Patched `hono` in the shipped runtime.** The image package overrides `hono` from 4.13.23 to 4.13.27 to clear the production `npm audit` gate. The advisory concerns the AWS Lambda adapters (GHSA-fchq-xxfc-3c5m, low severity). See [Sandbox images](/docs/sandbox-images/).
+
+### Commits
+
+- `docs(sandbox): list the node 26.15.1 and hono 4.13.27 updates in the release notes (#76)` (855ca40)
 
 ## 0.7.1
 
