@@ -150,11 +150,20 @@ content.
 For single-call access without manual correlation, call `runtime.run(tree, options)` to get `{ output, runId, summary }` directly (with full support for `{ schema }` and per-call `{ trace }`):
 
 ```tsx
-const { output, runId, summary } = await runtime.run(<Workflow />, {
-  trace: createJsonLogger({ fields: { service: "worker" } }),
-})
-console.log(runId, summary.durationMs, summary.usage)
+try {
+  const { output, runId, summary } = await runtime.run(<Workflow />, {
+    trace: createJsonLogger({ fields: { service: "worker" } }),
+  })
+  console.log(runId, summary.durationMs, summary.usage)
+} catch (error) {
+  if (AmlRunError.is(error)) {
+    console.log(error.runId, error.summary.status, error.summary.usage)
+  }
+  throw error
+}
 ```
+
+When `runtime.run()` rejects after opening its root evaluation span, `AmlRunError` preserves `runId`, the completed `status: "error"` `summary` (including partial usage and timings collected before the failure or cancellation), and the original error on `.cause`. Pre-start failures before the root span opens reject with the original error directly.
 
 For runtime-wide collection across separate consumers, `createTraceSummaryCollector()` derives the same content-free summaries from the public trace stream:
 

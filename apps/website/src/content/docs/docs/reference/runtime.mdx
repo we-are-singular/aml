@@ -56,14 +56,27 @@ Choose the provider defaults and safety budgets at construction time. The input 
 | `trace`         | Evaluation-scoped `TraceSink` isolated strictly to this call; never receives events from concurrent evaluations. |
 
 ```tsx
+import { AmlRunError } from "@aml-jsx/sdk"
+
 const controller = new AbortController()
 
-const { output, runId, summary } = await runtime.run(<Agent>Review the changed files.</Agent>, {
-  schema: ReportSchema,
-  signal: controller.signal,
-  trace: createJsonLogger({ fields: { service: "reviewer" } }),
-})
+try {
+  const { output, runId, summary } = await runtime.run(<Agent>Review the changed files.</Agent>, {
+    schema: ReportSchema,
+    signal: controller.signal,
+    trace: createJsonLogger({ fields: { service: "reviewer" } }),
+  })
+  recordMetrics(runId, summary)
+  return output
+} catch (error) {
+  if (AmlRunError.is(error)) {
+    recordMetrics(error.runId, error.summary)
+  }
+  throw error
+}
 ```
+
+When `runtime.run()` fails or is cancelled after the root evaluation trace opens (including `finish` listener errors), it rejects with `AmlRunError`, exposing `runId`, the completed `status: "error"` `summary` (including partial token usage and timings from completed turns), and the original failure on `cause`. Pre-start failures—invalid `trace` or `schema`, an already-aborted `signal`, or a failing `start` listener—reject with their original error unchanged. `runtime.evaluate()` never wraps rejections in `AmlRunError`.
 
 AML checks cancellation before work and across asynchronous provider and cleanup boundaries. Evaluation settles only after owned Sandbox and Workspace resources have completed cleanup. If cancellation and cleanup both fail, AML preserves both causes in an `AggregateError`.
 
@@ -133,4 +146,4 @@ Agent providers using AML's retained-session lifecycle produce actual `agent.ses
 
 For end-to-end lifecycle patterns, see [Runtime lifecycle](/docs/runtime/). For provider-specific defaults and credentials, see the [provider catalog](/docs/providers/).
 
-Sources: [`AmlRuntime`](https://github.com/we-are-singular/aml/blob/main/sdk/src/core/aml-runtime.ts), [`ProcessSignalCancellation`](https://github.com/we-are-singular/aml/blob/main/sdk/src/core/process-signal-cancellation.ts), [`evaluate`](https://github.com/we-are-singular/aml/blob/main/sdk/src/core/evaluate.ts), [`EvaluationError`](https://github.com/we-are-singular/aml/blob/main/sdk/src/core/evaluation-error.ts), and [`AmlEventSubscriber`](https://github.com/we-are-singular/aml/blob/main/sdk/src/core/aml-event-subscriber.ts).
+Sources: [`AmlRuntime`](https://github.com/we-are-singular/aml/blob/main/sdk/src/core/aml-runtime.ts), [`AmlRunError`](https://github.com/we-are-singular/aml/blob/main/sdk/src/core/aml-run-error.ts), [`ProcessSignalCancellation`](https://github.com/we-are-singular/aml/blob/main/sdk/src/core/process-signal-cancellation.ts), [`evaluate`](https://github.com/we-are-singular/aml/blob/main/sdk/src/core/evaluate.ts), [`EvaluationError`](https://github.com/we-are-singular/aml/blob/main/sdk/src/core/evaluation-error.ts), and [`AmlEventSubscriber`](https://github.com/we-are-singular/aml/blob/main/sdk/src/core/aml-event-subscriber.ts).

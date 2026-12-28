@@ -10,6 +10,21 @@ This page tracks `@aml-jsx/sdk`. Entries are newest first. See [GitHub Releases]
 
 <!-- changelog:entries -->
 
+## Next release
+
+Next release.
+
+This release adds `AmlRunError` so failed `runtime.run()` calls preserve their `runId` and partial `TraceSummary`, alongside collapsing `<Block />` prompt boundaries and line-indented `multiline` interpolations.
+
+### Breaking changes
+
+- **`runtime.run()` post-start rejections now throw `AmlRunError`** Callers catching errors from `runtime.run()` after the root evaluation trace starts now receive an `AmlRunError` carrying `runId`, the completed `status: "error"` `summary`, and the original rejection on `error.cause`. Update `catch` blocks around `runtime.run()` that classify errors directly (such as `error instanceof EvaluationError`, `WorkspaceConflictError.is(error)`, `error instanceof ParallelError`, or direct abort-reason comparisons) to inspect `error.cause` instead. `runtime.evaluate()`, `runtime.run()` success results, and pre-start `runtime.run()` failures (invalid options, an already-aborted `signal`, or a failing `start` listener) are unchanged. [Errors](/docs/errors/) · [Runtime reference](/docs/reference/runtime/)
+
+### Highlights
+
+- **Partial `TraceSummary` on failed `runtime.run()` calls** When `runtime.run()` fails or is cancelled after its root evaluation span opens—including mid-run Agent failures, timeouts, structured-output failures, and `finish` listener errors—it rejects with `AmlRunError` (`AmlRunError.is(error)`). The error exposes `runId`, the completed `status: "error"` `summary` (preserving normalized `usage`, `usageByModel`, `providerUsage`, `acpToolCalls`, timings, and cleanup outcomes from completed turns), the original error on `cause`, and a cause-chained `message`. [Runtime reference](/docs/reference/runtime/) · [Observability](/docs/observability/) · [Errors](/docs/errors/)
+- **Collapsing `<Block />` boundaries and `multiline` indentation** `<Block />` collapses adjacent, nested, and `<Parallel />`-crossing boundaries to a single blank line (`"\n\n"`) with no leading or trailing blank lines at outer edges, and `multiline` propagates line indentation onto multiline interpolated values. [Block reference](/docs/reference/primitives/block/)
+
 ## SDK v0.11.0 — Structured loggers, normalized token usage, and runtime run results
 
 Released 2026-12-18.
