@@ -10,11 +10,11 @@ This page tracks `@aml-jsx/sdk`. Entries are newest first. See [GitHub Releases]
 
 <!-- changelog:entries -->
 
-## Next release
+## SDK v0.12.0 — AmlRunError diagnostics, collapsing Block boundaries, and indented multiline values
 
-Next release.
+Released 2026-12-28.
 
-This release adds `AmlRunError` so failed `runtime.run()` calls preserve their `runId` and partial `TraceSummary`, alongside collapsing `<Block />` prompt boundaries and line-indented `multiline` interpolations.
+This release adds `AmlRunError` so failed or cancelled `runtime.run()` calls preserve their `runId` and partial `TraceSummary`, a breaking change for `catch` blocks that classify those errors directly. It also collapses `<Block />` prompt boundaries, propagates line indentation through `multiline` interpolations, and lands alongside Sandbox image v0.7.1 with staged Node.js 26.15.1 and `hono` 4.13.27 updates.
 
 ### Breaking changes
 
@@ -22,8 +22,16 @@ This release adds `AmlRunError` so failed `runtime.run()` calls preserve their `
 
 ### Highlights
 
-- **Partial `TraceSummary` on failed `runtime.run()` calls** When `runtime.run()` fails or is cancelled after its root evaluation span opens—including mid-run Agent failures, timeouts, structured-output failures, and `finish` listener errors—it rejects with `AmlRunError` (`AmlRunError.is(error)`). The error exposes `runId`, the completed `status: "error"` `summary` (preserving normalized `usage`, `usageByModel`, `providerUsage`, `acpToolCalls`, timings, and cleanup outcomes from completed turns), the original error on `cause`, and a cause-chained `message`. [Runtime reference](/docs/reference/runtime/) · [Observability](/docs/observability/) · [Errors](/docs/errors/)
-- **Collapsing `<Block />` boundaries and `multiline` indentation** `<Block />` collapses adjacent, nested, and `<Parallel />`-crossing boundaries to a single blank line (`"\n\n"`) with no leading or trailing blank lines at outer edges, and `multiline` propagates line indentation onto multiline interpolated values. [Block reference](/docs/reference/primitives/block/)
+- **Partial `TraceSummary` on failed `runtime.run()` calls** When `runtime.run()` fails or is cancelled after opening its root evaluation span—including mid-run Agent failures, timeouts, structured-output failures, cancellation, and `finish` listener errors—it now rejects with `AmlRunError`. The error exposes `runId`, the completed `status: "error"` summary (preserving normalized `usage`, `usageByModel`, `providerUsage`, `acpToolCalls`, timings, and cleanup outcomes from completed work), the original failure on `cause`, and a cause-chained `message`; `AmlRunError.is(error)` recognizes it across duplicated SDK copies. Update `catch` blocks that classify errors directly (such as `EvaluationError`, `WorkspaceConflictError`, `ParallelError`, or abort-reason comparisons) to inspect `error.cause`. `runtime.evaluate()`, `runtime.run()` successes, and pre-start failures such as invalid options, an already-aborted signal, or a failing start listener are unchanged. [Errors](/docs/errors/) · [Runtime reference](/docs/reference/runtime/) · [Observability](/docs/observability/)
+- **Collapsing `<Block />` boundaries and indented multiline interpolations** `<Block />` collapses adjacent, nested, and `<Parallel />`-crossing boundaries to one blank line (`"\n\n"`) and omits leading or trailing blank lines at the outer edges of evaluations, Agent prompts, `System`, `FollowUp`, and enclosing tagged Blocks; stray horizontal spaces immediately outside boundaries are trimmed while ordinary JSX text stays verbatim. `multiline` propagates line indentation onto continuation lines of multiline interpolated strings and AML values when the interpolation sits on an indented line, keeping indented Markdown lists aligned without stacking blank lines. Empty Blocks act as one separator between content and render empty at outer edges. [Block reference](/docs/reference/primitives/block/)
+- **Sandbox image v0.7.1 ships; security runtime updates staged** Sandbox image v0.7.1 embeds SDK 0.11.0 and overrides `semver` to 7.8.6 to clear the production audit gate. The repository image package and next Sandbox release notes now pin Node.js 26.15.1, fixing the critical `JSON.parse()` memory-corruption vulnerability (CVE-2026-143945), and `hono` 4.13.27, clearing the AWS Lambda adapter advisory (GHSA-fchq-xxfc-3c5m). The published v0.7.1 image still ships Node.js 26.14.0 and `hono` 4.13.23, and these SDK changes are not yet in a published image. [Sandbox changelog](/docs/reference/changelog/sandbox/) · [Sandbox images](/docs/sandbox-images/)
+
+### Commits
+
+- feat(sdk)!: #74 wrap failed runtime.run() rejections in aml run error (39b76f9)
+- docs(sandbox): list the node 26.15.1 and hono 4.13.27 updates in the release notes (#76) (855ca40)
+- feat(sdk): collapse block boundaries and indent multiline interpolations (da2f783)
+- release(sandbox): v0.7.1 (c34685a)
 
 ## SDK v0.11.0 — Structured loggers, normalized token usage, and runtime run results
 
