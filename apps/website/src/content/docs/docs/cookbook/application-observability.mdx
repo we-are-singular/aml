@@ -22,7 +22,7 @@ This recipe assumes the project setup from [Getting started](/docs/getting-start
 
 ## Runtime and request correlation
 
-When the caller directly awaits the evaluation and only needs its own summary, call [`runtime.run()`](/docs/reference/runtime/#evaluation-options-run-and-cancellation) to receive `{ output, runId, summary }` in one call without maintaining a separate collector:
+When the caller directly awaits the evaluation and only needs its own summary, call [`runtime.run()`](/docs/reference/runtime/#evaluation-options-run-and-cancellation) to receive `{ output, runId, summary }` in one call without maintaining a separate collector. If evaluation fails or is cancelled after starting its root trace, catch `AmlRunError` (`AmlRunError.is(error)`) to read `error.runId`, `error.summary` (`status: "error"`), and the original failure on `error.cause`:
 
 ```tsx
 const { output, runId, summary } = await runtime.run(<ReviewPhase candidates={3} />)
