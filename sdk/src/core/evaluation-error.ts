@@ -23,7 +23,7 @@ export class EvaluationError extends Error {
  * Extracts readable messages from an error cause chain without throwing on
  * cyclic or hostile-proxy values.
  */
-function formatCauseChain(baseMessage: string, cause: unknown): string | undefined {
+export function formatCauseChain(baseMessage: string, cause: unknown): string | undefined {
   const parts: string[] = []
   const seen = new WeakSet<object>()
   let current: unknown = cause

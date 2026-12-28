@@ -9,8 +9,10 @@ import { agentObservabilityServices } from "../src/components/agent/agent-observ
 import type { AgentProviderSession } from "../src/components/agent/agent-provider-session.js"
 import type { AgentRequest } from "../src/components/agent/agent-request.js"
 import { Agent } from "../src/components/agent/agent.js"
+import { AgentTimeoutError } from "../src/components/agent/agent-timeout.js"
 import { FollowUp } from "../src/components/follow-up/follow-up.js"
 import { Parallel } from "../src/components/parallel/parallel.js"
+import { AmlRunError } from "../src/core/aml-run-error.js"
 import { AmlRuntime } from "../src/core/aml-runtime.js"
 import { createTraceSummaryCollector } from "../src/observability/create-trace-summary-collector.js"
 import type { AmlTraceEvent } from "../src/observability/trace-event.js"
@@ -267,6 +269,107 @@ describe("ACP prompt usage summaries", () => {
     expect(result.summary.usage).toBeUndefined()
     expect(result.summary.usageByModel).toEqual([])
     expect(result.summary.providerUsage).toEqual([])
+  })
+
+  it("exposes partial normalized usage and model attribution on AmlRunError when runtime.run() fails after completed turns", async () => {
+    const initial = { cachedReadTokens: 10, inputTokens: 100, outputTokens: 25, totalTokens: 135 }
+    const provider = new UsageAcpProvider(index => {
+      if (index === 0) return { stopReason: "end_turn", usage: initial }
+      throw new Error("follow-up failed")
+    })
+
+    let caught: unknown
+    try {
+      await new AmlRuntime().run(
+        <Agent model="anthropic/claude-sonnet-4-6" provider={provider}>
+          first turn
+          <FollowUp>second turn</FollowUp>
+        </Agent>
+      )
+    } catch (error) {
+      caught = error
+    }
+
+    expect(AmlRunError.is(caught)).toBe(true)
+    if (!AmlRunError.is(caught)) throw new Error("expected AmlRunError")
+
+    expect(caught.summary.status).toBe("error")
+    expect(caught.summary.runId).toBe(caught.runId)
+    expect(caught.summary.agents.sessions.count).toBe(1)
+    expect(caught.summary.agents.turns.count).toBe(2)
+    expect(caught.summary.providerUsage).toEqual([JSON.stringify(initial)])
+    expect(caught.summary.usage).toEqual({
+      cachedReadTokens: 10,
+      cachedWriteTokens: 0,
+      inputTokens: 100,
+      outputTokens: 25,
+      thoughtTokens: 0,
+      totalTokens: 135,
+    })
+    expect(caught.summary.usageByModel).toEqual([
+      {
+        cachedReadTokens: 10,
+        cachedWriteTokens: 0,
+        inputTokens: 100,
+        model: "anthropic/claude-sonnet-4-6",
+        outputTokens: 25,
+        provider: "usage-acp",
+        thoughtTokens: 0,
+        totalTokens: 135,
+      },
+    ])
+    expect(caught.cause).toMatchObject({
+      cause: { name: "AcpAgentError", cause: { data: { details: "follow-up failed" } } },
+      name: "EvaluationError",
+    })
+  })
+
+  it("exposes partial usage on AmlRunError when a later turn times out", async () => {
+    const initial = { inputTokens: 60, outputTokens: 15, totalTokens: 75 }
+    const provider = new UsageAcpProvider(async (index, _submit, context) => {
+      if (index === 0) return { stopReason: "end_turn", usage: initial }
+      return await new Promise<never>((_resolve, reject) => {
+        context.signal.addEventListener("abort", () => reject(context.signal.reason), { once: true })
+      })
+    })
+
+    let caught: unknown
+    try {
+      await new AmlRuntime().run(
+        <Agent model="openai/gpt-5" provider={provider} timeoutMs={25}>
+          turn one
+          <FollowUp>slow turn two</FollowUp>
+        </Agent>
+      )
+    } catch (error) {
+      caught = error
+    }
+
+    expect(AmlRunError.is(caught)).toBe(true)
+    if (!AmlRunError.is(caught)) throw new Error("expected AmlRunError")
+
+    expect(caught.summary.status).toBe("error")
+    expect(caught.summary.usage).toEqual({
+      cachedReadTokens: 0,
+      cachedWriteTokens: 0,
+      inputTokens: 60,
+      outputTokens: 15,
+      thoughtTokens: 0,
+      totalTokens: 75,
+    })
+    expect(caught.summary.usageByModel).toEqual([
+      {
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        inputTokens: 60,
+        model: "openai/gpt-5",
+        outputTokens: 15,
+        provider: "usage-acp",
+        thoughtTokens: 0,
+        totalTokens: 75,
+      },
+    ])
+    expect(AgentTimeoutError.is((caught.cause as Error).cause)).toBe(true)
   })
 })
 

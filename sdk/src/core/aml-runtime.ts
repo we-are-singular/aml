@@ -44,6 +44,7 @@ import { AmlNode, type AmlRenderable } from "./aml-node.js"
 import { ComponentEvaluationContext, type ApplicationSpanRunner } from "./component-evaluation-context.js"
 import { AmlEventBus } from "./aml-event-bus.js"
 import type { AmlEventListener, AmlEventName } from "./aml-event-subscriber.js"
+import { AmlRunError } from "./aml-run-error.js"
 import { EvaluationContext } from "./evaluation-context.js"
 import { EvaluationError } from "./evaluation-error.js"
 import { dedentMultilineText, type MultilineIndentProps } from "./multiline.js"
@@ -569,6 +570,11 @@ export class AmlRuntime {
   /**
    * Evaluates one structured AML subtree and returns its validated output
    * alongside the run's correlation id and completed {@link TraceSummary}.
+   *
+   * Failures after the root evaluation trace opens reject with
+   * {@link AmlRunError}, preserving the original failure on `cause` alongside
+   * `runId` and the completed `status: "error"` summary. Pre-start failures
+   * reject with their original error directly.
    */
   run<Schema extends AmlModelSchema<unknown, unknown>>(
     value: AmlRenderable,
@@ -580,6 +586,10 @@ export class AmlRuntime {
    *
    * Summary collection is scoped strictly to this call and released on return,
    * making `run()` safe for concurrent evaluations on a shared runtime.
+   * Failures after the root evaluation trace opens reject with
+   * {@link AmlRunError}, preserving the original failure on `cause` alongside
+   * `runId` and the completed `status: "error"` summary. Pre-start failures
+   * reject with their original error directly.
    */
   run(value: AmlRenderable, options?: AmlEvaluationOptions): Promise<AmlRunResult<string>>
   async run(
@@ -662,13 +672,36 @@ export class AmlRuntime {
     } catch (error) {
       evaluationFailed = true
       evaluationError = error
-      throw error
-    } finally {
+    }
+
+    let closeError: unknown
+    let closeFailed = false
+
+    try {
       await domain.context.close(evaluationFailed, evaluationError)
+    } catch (error) {
+      closeFailed = true
+      closeError = error
     }
 
     const runId = domain.context.runId
     const summary = summaryCollector?.forRun(runId)
+
+    if (evaluationFailed || closeFailed) {
+      // When both evaluation and finish listeners fail, close() already builds
+      // the combined AggregateError and throws it as closeError.
+      const terminalError = closeFailed ? closeError : evaluationError
+
+      if (collectSummary && summary !== undefined) {
+        throw new AmlRunError("AML run failed", {
+          cause: terminalError,
+          runId,
+          summary,
+        })
+      }
+
+      throw terminalError
+    }
 
     return {
       output,

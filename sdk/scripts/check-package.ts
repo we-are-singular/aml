@@ -14,6 +14,9 @@ interface PackResult {
 
 interface BuiltSdk {
   readonly Agent: unknown
+  readonly AmlRunError: {
+    is(value: unknown): boolean
+  }
   readonly AmlRuntime: new (options?: {
     agentProvider?: {
       readonly name: string
@@ -42,6 +45,7 @@ interface BuiltSdk {
     workspaceProvider?: unknown
   }) => {
     evaluate(value: unknown): Promise<string>
+    run(value: unknown): Promise<{ readonly output: string; readonly runId: string; readonly summary: unknown }>
   }
   readonly File: unknown
   readonly Fragment: unknown
@@ -694,6 +698,21 @@ try {
 
   if (crossCopyLoopOutput !== "cross-copy-current" || crossCopyLoopPrompts.join("|") !== "pending|complete") {
     throw new Error("Cross-copy Loop did not retain primitive and state semantics")
+  }
+
+  let crossCopyRunError: unknown
+  try {
+    await new copyA.AmlRuntime().run(
+      copyB.jsx(() => {
+        throw new Error("cross-copy failure")
+      }, {})
+    )
+  } catch (error) {
+    crossCopyRunError = error
+  }
+
+  if (!copyBPackage.AmlRunError.is(crossCopyRunError)) {
+    throw new Error("Cross-copy AmlRunError.is() did not recognize failure from another SDK copy")
   }
 } finally {
   rmSync(copyFixtureDirectory, { force: true, recursive: true })
