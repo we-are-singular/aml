@@ -10,6 +10,23 @@ This page tracks `@aml-jsx/sdk`. Entries are newest first. See [GitHub Releases]
 
 <!-- changelog:entries -->
 
+## SDK v0.12.1 — Patched dependency trees and Sandbox image v0.8.0
+
+Released 2026-12-30.
+
+This release advances the SDK's tar dependency and updates shared workspace overrides to clear npm audit advisories. Sandbox image v0.8.0 ships with embedded SDK 0.12.0, patched Node.js 26.15.1, and hono 4.13.27, while further dependency overrides are staged for the next image release.
+
+### Highlights
+
+- **Patched SDK, workspace, and staged image dependencies** The SDK's tar dependency moves from 8.1.5 to 8.2.3, and shared workspace overrides advance ws to 8.23.4, minimatch to 11.0.31, and js-yaml to 4.3.3; the website's tar dev dependency also moves to 8.2.3. These updates clear npm audit advisories in the SDK dependency and shared workspace trees. The repository image package similarly overrides ws to 8.23.4, minimatch to 11.0.31, and tar to 8.2.3 to clear npm audit advisories in the image runtime tree, staged for the next image release and not yet in the published v0.8.0 image. [Sandbox changelog](/docs/reference/changelog/sandbox/)
+- **Sandbox image v0.8.0 ships** Sandbox image v0.8.0 embeds SDK 0.12.0, moves every variant from Node.js 26.14.0 to 26.15.1 to fix the critical JSON.parse() memory-corruption vulnerability (CVE-2026-143945), and updates hono from 4.13.23 to 4.13.27 to clear the low-severity AWS Lambda adapter advisory (GHSA-fchq-xxfc-3c5m). This SDK release's dependency patches are not yet in a published image. [Sandbox changelog](/docs/reference/changelog/sandbox/) · [Sandbox images](/docs/sandbox-images/)
+
+### Commits
+
+- fix(sandbox): patch vulnerable image dependencies (5bf611c)
+- fix(sdk): patch vulnerable dependency trees (bda49b1)
+- release(sandbox): v0.8.0 (5d432b9)
+
 ## SDK v0.12.0 — AmlRunError diagnostics, collapsing Block boundaries, and indented multiline values
 
 Released 2026-12-28.
