@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.1
+
+Patched runtime dependencies.
+
+The Sandbox image patches its `minimatch`, `tar`, and `ws` overrides so the production runtime tree clears `npm audit` advisories. Agent runtimes, image variants, commands, and documented workflows are otherwise unchanged.
+
+- **Patched `minimatch`, `tar`, and `ws` in the shipped runtime.** The image package moves `ws` from 8.23.1 to 8.23.4, `minimatch` from 11.0.11 to 11.0.31, and `tar` from 8.1.5 to 8.2.3. The `minimatch` update also brings `brace-expansion` 5.1.6 and `@isaacs/nonrecursive-glob-match` 1.1.14. The production tree installed by `npm ci --omit=dev` resolves these patched releases and clears the image's `npm audit` advisories. See [Sandbox images](/docs/sandbox-images/).
+- **Runtime-only change with the same Agent pins and workflows.** `tar` resolves through the embedded AML SDK and its Daytona client in every variant, `ws` resolves through SDK and Agent WebSocket clients, and `minimatch` resolves through Pi's coding agent in the `full` and `pi` variants. No AML command, portable API, or bundled Agent pin changes. See [Sandbox images](/docs/sandbox-images/).
+
+### Commits
+
+- `fix(sandbox): patch vulnerable image dependencies` (5bf611c)
+
 ## 0.8.0
 
 Patched Node.js and Hono security runtime.
