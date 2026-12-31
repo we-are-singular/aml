@@ -24,6 +24,6 @@
     "@aml-jsx/sdk": "*"
   },
   "devDependencies": {
-    "@opencode/schema": "2.5.1"
+    "@opencode/schema": "2.7.0"
   }
 }

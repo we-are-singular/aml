@@ -591,6 +591,9 @@ interface OpenCodeModelCompatibilityConfig extends OpenCodeProviderCompatibility
 
   /** Whether the model supports mid-conversation system message updates. */
   readonly supportsSystemUpdates?: boolean
+
+  /** Mid-conversation tool changes the endpoint accepts in place without breaking the prompt cache. */
+  readonly supportsToolUpdates?: readonly ("add" | "remove" | "replace")[]
 }
 
 /** Open-ended model category reported by OpenCode. */
@@ -602,6 +605,7 @@ type OpenCodeModelType =
   | "realtime"
   | "embedding"
   | "transcription"
+  | "speech"
   | (string & {})
 
 /** Model-level adapter settings overriding provider defaults. */
@@ -741,6 +745,18 @@ interface OpenCodeModelLimitConfig {
   readonly output?: number
 }
 
+/** Realtime voice protocol, transports, and authentication for a configured model. */
+interface OpenCodeModelRealtimeConfig {
+  /** Voice protocol identifier such as `openai-realtime` or `gemini-live`. */
+  readonly protocol: string
+
+  /** Transports supported when connecting to the realtime model. */
+  readonly transports?: readonly ("webrtc" | "websocket")[]
+
+  /** How the realtime model authenticates its WebSocket session. */
+  readonly auth?: "ephemeral" | "none" | "direct"
+}
+
 /** One model added to or overridden within an OpenCode provider. */
 interface OpenCodeProviderModelConfig {
   /** Underlying provider model identifier when different from the map key. */
@@ -763,6 +779,9 @@ interface OpenCodeProviderModelConfig {
 
   /** Adapter package specifier overriding the provider's adapter. */
   readonly package?: string
+
+  /** Realtime voice protocol, transports, and authentication settings. */
+  readonly realtime?: OpenCodeModelRealtimeConfig
 
   /** Adapter settings overriding provider settings for this model. */
   readonly settings?: OpenCodeModelSettingsConfig
@@ -795,6 +814,15 @@ interface OpenCodeProviderModelsConfig {
   readonly [model: string]: OpenCodeProviderModelConfig
 }
 
+/** Gateway model-list discovery settings for a provider. */
+interface OpenCodeProviderDiscoveryConfig {
+  /** Gateway model-list format to read. */
+  readonly format: "openai" | "openrouter" | "litellm"
+
+  /** Model-list URL path on the `settings.baseURL` host. */
+  readonly path?: string
+}
+
 /** Native configuration for one OpenCode model provider. */
 interface OpenCodeProviderConfig {
   /** Human-readable provider name. */
@@ -811,6 +839,9 @@ interface OpenCodeProviderConfig {
 
   /** Named identity configuration used to acquire provider tokens. */
   readonly identity?: string
+
+  /** Discover the provider's models from its gateway's model list. */
+  readonly discovery?: OpenCodeProviderDiscoveryConfig
 
   /** Provider connection, timeout, cache, and adapter settings. */
   readonly settings?: OpenCodeProviderSettingsConfig
@@ -882,10 +913,16 @@ interface OpenCodeIdentitiesConfig {
   readonly [name: string]: OpenCodeOidcIdentityConfig | OpenCodeCommandIdentityConfig
 }
 
-/** Model override for experimental image or video generation tools. */
+/** Model override for experimental image generation tools. */
 interface OpenCodeMediaGenerationConfig {
   /** Model used for media generation. */
   readonly model?: OpenCodeModelSelection
+}
+
+/** Model and duration override for the experimental video generation tool. */
+interface OpenCodeVideoGenerationConfig extends OpenCodeMediaGenerationConfig {
+  /** Default video length in seconds when the configured model is used. */
+  readonly duration?: number
 }
 
 /** Unstable settings and feature flags whose behavior may change between OpenCode versions. */
@@ -893,20 +930,20 @@ interface OpenCodeExperimentalConfig {
   /** Experimental resource policies evaluated by OpenCode. */
   readonly policies?: readonly OpenCodePolicyConfig[]
 
-  /** Enables named company identity providers. */
-  readonly identities?: boolean
-
   /** Enables the portable shell command permission scanner. */
   readonly portable_shell_scanner?: boolean
 
   /** Enables the Code Mode VM backend. */
   readonly codemode_vm?: boolean
 
+  /** Deprecated: session tools are always available in local sessions. */
+  readonly session_tools?: boolean
+
   /** Enables all experimental feature flags. */
   readonly all_flags?: boolean
 
   /** Enables or configures the video generation tool. */
-  readonly video_generate?: boolean | OpenCodeMediaGenerationConfig
+  readonly video_generate?: boolean | OpenCodeVideoGenerationConfig
 
   /** Enables normalized part-row database storage. */
   readonly part_rows?: boolean
@@ -926,6 +963,9 @@ interface OpenCodeExperimentalConfig {
   /** Enables session artifact tools. */
   readonly artifacts?: boolean
 
+  /** Enables Bifrost provider integration. */
+  readonly bifrost?: boolean
+
   /** Enables browser stream tunneling. */
   readonly browser_stream_tunnel?: boolean
 
@@ -935,14 +975,8 @@ interface OpenCodeExperimentalConfig {
   /** Enables the persistent Code Mode REPL. */
   readonly codemode_repl?: boolean
 
-  /** Enables background compaction jobs. */
-  readonly compaction_jobs?: boolean
-
   /** Enables console watch triggers. */
   readonly console_watches?: boolean
-
-  /** Enables managed environment secrets. */
-  readonly env_secrets?: boolean
 
   /** Enables full Code Mode tool exposure. */
   readonly full_codemode?: boolean
@@ -950,17 +984,11 @@ interface OpenCodeExperimentalConfig {
   /** Enables home-directory memory persistence. */
   readonly home_memory?: boolean
 
-  /** Enables LiteLLM provider integration. */
-  readonly litellm?: boolean
-
   /** Enables paired remote machine support. */
   readonly machines?: boolean
 
   /** Enables MCP Apps UI views. */
   readonly mcp_apps?: boolean
-
-  /** Enables MCP-provided skill discovery. */
-  readonly mcp_skills?: boolean
 
   /** Enables blob-backed media storage. */
   readonly media_blob?: boolean
@@ -971,8 +999,8 @@ interface OpenCodeExperimentalConfig {
   /** Enables model speed metrics. */
   readonly model_speeds?: boolean
 
-  /** Enables the OpenCode API tool. */
-  readonly opencode_api?: boolean
+  /** Enables Portkey provider integration. */
+  readonly portkey?: boolean
 
   /** Enables personal per-project config overlays. */
   readonly project_overlay?: boolean
@@ -980,11 +1008,23 @@ interface OpenCodeExperimentalConfig {
   /** Enables rich media attachment handling. */
   readonly rich_media?: boolean
 
+  /** Enables session asset listing. */
+  readonly session_asset?: boolean
+
+  /** Enables side threads for `/btw` questions. */
+  readonly side_threads?: boolean
+
+  /** Enables sidebar multi-select in desktop and web apps. */
+  readonly sidebar_multi_select?: boolean
+
   /** Enables SQLite full-text session search. */
   readonly sqlite_fts?: boolean
 
   /** Enables the todo list tool. */
   readonly todo?: boolean
+
+  /** Sends mid-conversation tool updates in place on supporting models. */
+  readonly tool_updates?: boolean
 }
 
 /**
