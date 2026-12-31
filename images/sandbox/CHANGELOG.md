@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.2
+
+Deterministic AML CLI and SDK pins for Sandbox releases.
+
+Sandbox releases now pin the AML CLI and SDK versions declared in the repository and wait for those exact versions to reach npm before release work begins, preventing an in-flight SDK publish from leaving the image on the previous release. Image contents, Agent pins, commands, and documented workflows are otherwise unchanged.
+
+- **Release pinning uses local CLI and SDK versions.** The `update:aml` hook reads `apps/cli/package.json` and `sdk/package.json` and installs `@aml-jsx/cli` and `@aml-jsx/sdk` with `--save-exact` instead of resolving `@latest`. In this checkout, that pins CLI 0.3.5 and SDK 0.12.1. See [Sandbox images](/docs/sandbox-images/).
+- **Releases wait for npm publication before release work.** Normal Sandbox releases poll npm for both exact versions before Docker checks or Release It can create a commit or tag. If either version is still missing after 60 seconds, the release fails with the pending package specifiers so the publish can be completed and the release retried; release recovery skips the wait. See [Sandbox images](/docs/sandbox-images/).
+
+### Commits
+
+- `fix(sandbox): pin release to local cli and sdk versions` (e829b5b)
+
 ## 0.8.1
 
 Patched runtime dependencies.
