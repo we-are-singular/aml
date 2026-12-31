@@ -7,6 +7,7 @@ import readline from "node:readline/promises"
 import test from "node:test"
 import { fileURLToPath, URL } from "node:url"
 
+import { readLocalAmlVersions } from "./update-aml.mjs"
 import { variantNames } from "./variants.mjs"
 
 const packageVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version
@@ -101,6 +102,21 @@ test("a failed offline check still prevents signing and moving tags with --no-sm
     calls.some(call => call.command === "docker" && call.args[2] === "create"),
     false
   )
+})
+
+test("normal releases verify the local CLI and SDK versions before Docker work", async t => {
+  const { calls, exitCode } = await runScript(t, "release.mjs", [])
+  assert.equal(exitCode, 0)
+
+  const versionChecks = calls.filter(call => call.args?.[1] === "view")
+  assert.deepEqual(
+    versionChecks.map(call => call.args[2]),
+    readLocalAmlVersions().map(({ name, version }) => `${name}@${version}`)
+  )
+
+  const firstDocker = calls.findIndex(call => call.command === "docker")
+  assert.ok(firstDocker > 0)
+  assert.ok(versionChecks.every(check => calls.indexOf(check) < firstDocker))
 })
 
 test("--no-smoke is consumed by the wrapper and passed through the Release It hook environment", async t => {

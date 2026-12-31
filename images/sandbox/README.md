@@ -155,6 +155,8 @@ Stable image releases run locally, not in GitHub Actions. Start from a clean `ma
 npm run release:sandbox
 ```
 
+Before starting Docker checks, the release reads the local `@aml-jsx/cli` and `@aml-jsx/sdk` versions from the repository and waits up to 60 seconds for those exact versions to appear on npm. It then pins those local versions in the image manifest instead of resolving `@latest`, so an in-flight SDK publish cannot leave the image on the previous SDK release.
+
 The command checks that Docker Buildx and Cosign are installed. Docker Hub's browser login then uses a temporary Docker configuration while the caller's Buildx configuration and selected builder remain available. The temporary credentials are deleted when the command exits. Release It prompts for the version, builds and checks every variant, and creates one `sandbox-vX.Y.Z` release commit and tag. Publication pushes the immutable variant tags with SBOM and provenance attestations, runs each Agent's real Docker smoke against the exact pushed digest, signs every digest, and only then updates the moving tags and publishes [`DOCKERHUB.md`](./DOCKERHUB.md) as the Docker Hub repository overview. The active `gh` account authorizes the source tag's GitHub Release.
 
 When model credentials are unavailable, skip the credentialed Agent smoke tests with:

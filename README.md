@@ -490,7 +490,9 @@ npm run release:sandbox
 ```
 
 `npm run release` remains an alias for `release:sdk`. Release It runs the release checks, prompts for the next version,
-updates the selected package and lockfile, pushes the release, and creates the matching GitHub release. SDK and CLI
+updates the selected package and lockfile, pushes the release, and creates the matching GitHub release. Sandbox releases
+wait up to 60 seconds for the repository's local `@aml-jsx/cli` and `@aml-jsx/sdk` versions to appear on npm, then pin
+those exact versions instead of resolving `@latest`. SDK and CLI
 releases publish to npm and use `vX.Y.Z` and `cli-vX.Y.Z` tags. Stable Sandbox releases publish full and single-Agent variants to Docker Hub under one `sandbox-vX.Y.Z` source tag. Publication runs each Agent's real Docker smoke against its pushed variant before signing its digest and updating moving tags. npm prompts for OTP or passkey approval when required. Stable image publication uses a temporary Docker Hub browser login and a local Cosign installation. The active GitHub CLI account creates the source release. GitHub Actions separately publishes the full GHCR `dev` image after relevant changes reach `main`.
 
 For Sandbox image releases without model credentials, use `npm run release:sandbox -- --no-smoke` to skip the credentialed Agent smoke tests. Dependency audits, image builds, offline image checks, attestations, and signing still run. The option also works with `--recover`; authenticated Agent behavior is unverified when live smoke tests are skipped.

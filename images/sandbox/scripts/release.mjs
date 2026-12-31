@@ -5,6 +5,8 @@ import { spawnSync } from "node:child_process"
 import process from "node:process"
 import { pathToFileURL, URL } from "node:url"
 
+import { waitForPublishedPackages } from "./update-aml.mjs"
+
 const releaseArguments = process.argv.slice(2)
 const skipsSmoke = releaseArguments.includes("--no-smoke")
 const releaseItArguments = releaseArguments.filter(argument => argument !== "--no-smoke")
@@ -14,7 +16,7 @@ const recoversRelease = releaseItArguments.includes("--recover") || resumesFromS
 const publisherBuilder = "aml-agent-sandbox-publisher"
 
 /** Runs the interactive release or recovers publication with the selected options. */
-export function main() {
+export async function main() {
   try {
     if (recoversRelease && releaseItArguments.length !== 1) {
       throw new Error(`Release recovery cannot be combined with other arguments`)
@@ -27,7 +29,7 @@ export function main() {
       }
       process.exitCode = run("release-it", releaseItArguments, previewEnvironment)
     } else {
-      process.exitCode = release()
+      process.exitCode = await release()
     }
   } catch (error) {
     process.stderr.write(`Release failed: ${error instanceof Error ? error.message : String(error)}\n`)
@@ -36,11 +38,15 @@ export function main() {
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  main()
+  await main()
 }
 
-function release() {
+async function release() {
   const recoveryVersion = recoversRelease ? readRecoveryVersion() : undefined
+
+  // The update:aml hook installs the exact CLI and SDK versions declared in this
+  // checkout, so wait for an in-flight npm publish before any release side effects.
+  if (recoveryVersion === undefined) await waitForPublishedPackages()
 
   // Fail before Docker authentication or Release It can create a commit/tag.
   // The check uses the caller's Buildx state assembled below.
