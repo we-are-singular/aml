@@ -1,5 +1,15 @@
 # Changelog
 
+## Next release
+
+Refreshed Agent runtimes.
+
+The Sandbox image advances its bundled Agent and ACP adapter packages to the current verified baseline while keeping the embedded AML CLI 0.3.5, SDK 0.12.1, Node.js 26.15.1, and npm 12.2.3 unchanged. Pi ACP 0.0.36 now reports native prompt failures as ACP request errors, and Pi usage remains limited to context-window occupancy. Image variants, commands, and documented workflows are otherwise unchanged.
+
+- **Refreshed Agent runtimes across all variants.** Claude Agent ACP advances from 0.115.1 to 0.120.1 with Claude Agent SDK 0.3.355, Codex ACP from 2.13.0 to 2.18.0 with Codex from 0.174.0 to 0.180.0, Copilot from 1.0.122 to 1.0.129, GLM ACP Agent from 1.19.0 to 1.21.1, OpenCode from 2.5.1 to 2.7.0, and Pi from 1.8.0 to 1.12.0 with Pi ACP from 0.0.35 to 0.0.36. Pi MCP Adapter remains at 7.0.1. The `full` variant includes every updated runtime, while each single-Agent variant includes only its matching packages. See [Sandbox images](/docs/sandbox-images/).
+- **Pi failures surface instead of silent completion.** `pi-acp` 0.0.36 forwards native prompt errors, failed assistant messages, and exhausted retries as ACP request errors, so AML no longer treats those failures as normal `end_turn` completions or sends a structured-output repair prompt after a protocol error. Per-prompt token totals remain unavailable because the adapter reports context-window occupancy through `usage_update` without prompt-response usage. See [Pi Agent](/docs/providers/agents/pi/).
+- **OpenCode 2.7.0 package and config schema stay aligned.** The image package allows the `@opencode/cli@2.7.0` install script so its postinstall step runs, and the repository's OpenCode provider types match `@opencode/schema` 2.7.0. See [OpenCode Agent](/docs/providers/agents/opencode/) and [Sandbox images](/docs/sandbox-images/).
+
 ## 0.8.2
 
 Deterministic AML CLI and SDK pins for Sandbox releases.
