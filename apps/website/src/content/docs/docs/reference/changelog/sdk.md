@@ -10,6 +10,26 @@ This page tracks `@aml-jsx/sdk`. Entries are newest first. See [GitHub Releases]
 
 <!-- changelog:entries -->
 
+## SDK v0.12.2 — OpenCode 2.7.0 config parity and deterministic Sandbox releases
+
+Released 2026-12-31.
+
+This release aligns the typed `OpenCodeConfig` surface with OpenCode 2.7.0's schema and tracks the published Sandbox line through v0.8.2: v0.8.1 ships patched runtime dependencies, v0.8.2 embeds SDK 0.12.1 and pins Sandbox releases to the repository's exact CLI and SDK versions, and the unreleased Next Sandbox image stages refreshed Agent runtimes with Pi failure surfacing. SDK 0.12.2 itself is not yet in a published Sandbox image, and the staged Next image retains embedded SDK 0.12.1.
+
+### Highlights
+
+- **OpenCode config types match schema 2.7.0** `OpenCodeConfig` now accepts OpenCode 2.7.0's newer typed settings, including provider discovery configuration (`openai`, `openrouter`, or `litellm`), per-model realtime settings and the `speech` model type, compatibility `supportsToolUpdates`, video generation `duration`, and experimental flags such as `bifrost`, `portkey`, `session_asset`, `side_threads`, `sidebar_multi_select`, and `tool_updates`. The experimental type drops `identities`, `compaction_jobs`, `env_secrets`, `litellm`, `mcp_skills`, and `opencode_api`, so typed configs referencing those keys need to remove them; top-level `identities` remains supported. The repository verifies `OpenCodeConfig` in exact parity against `@opencode/schema` 2.7.0. [OpenCode Agent](/docs/providers/agents/opencode/)
+- **Sandbox v0.8.1 and v0.8.2 ship patched dependencies and deterministic pins** Sandbox image v0.8.1 publishes the previously staged runtime overrides `ws` 8.23.1 to 8.23.4, `minimatch` 11.0.11 to 11.0.31, and `tar` 8.1.5 to 8.2.3, clearing npm audit advisories in the production runtime tree without changing Agent pins, variants, commands, or workflows. Sandbox image v0.8.2 embeds SDK 0.12.1 and CLI 0.3.5, and its release workflow reads the exact CLI and SDK versions from the repository manifests and waits up to 60 seconds for them to appear on npm before Docker checks or Release It can create a commit or tag. The `update:aml` hook installs those exact versions with `--save-exact` instead of resolving `@latest`, recovery runs skip the wait, and a timeout fails with the missing package specifiers so the release can be retried. [Sandbox changelog](/docs/reference/changelog/sandbox/) · [Sandbox images](/docs/sandbox-images/)
+- **Next Sandbox release stages refreshed Agent runtimes and Pi failure surfacing** The unreleased Next Sandbox image advances Claude Agent ACP 0.115.1 to 0.120.1 with Claude Agent SDK 0.3.337 to 0.3.355, Codex ACP 2.13.0 to 2.18.0 with Codex 0.174.0 to 0.180.0, Copilot 1.0.122 to 1.0.129, GLM ACP Agent 1.19.0 to 1.21.1, OpenCode 2.5.1 to 2.7.0, and Pi 1.8.0 to 1.12.0 with Pi ACP 0.0.35 to 0.0.36; Pi MCP Adapter remains 7.0.1. Pi ACP 0.0.36 forwards native prompt errors, failed assistant messages, and exhausted retries as ACP request errors, so AML surfaces them on `AcpAgentError.cause` and does not send a structured-output repair prompt for a failed turn; per-prompt token totals remain unavailable because Pi reports context-window occupancy through `usage_update` without prompt-response usage. The staged image keeps embedded CLI 0.3.5, SDK 0.12.1, Node.js 26.15.1, and npm 12.2.3 unchanged. [Pi Agent](/docs/providers/agents/pi/) · [OpenCode Agent](/docs/providers/agents/opencode/) · [Sandbox changelog](/docs/reference/changelog/sandbox/) · [Sandbox images](/docs/sandbox-images/)
+
+### Commits
+
+- docs(sandbox): document next runtime refresh (a300f56)
+- fix(agent-opencode): align config with schema 2.7.0 (bde46b2)
+- release(sandbox): v0.8.2 (5451304)
+- fix(sandbox): pin release to local cli and sdk versions (e829b5b)
+- release(sandbox): v0.8.1 (0f8d2d4)
+
 ## SDK v0.12.1 — Patched dependency trees and Sandbox image v0.8.0
 
 Released 2026-12-30.
