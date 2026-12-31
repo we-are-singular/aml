@@ -21,16 +21,16 @@
     "verify:release": "node scripts/verify-release.mjs"
   },
   "dependencies": {
-    "@agentclientprotocol/claude-agent-acp": "0.115.1",
-    "@agentclientprotocol/codex-acp": "2.13.0",
+    "@agentclientprotocol/claude-agent-acp": "0.120.1",
+    "@agentclientprotocol/codex-acp": "2.18.0",
     "@aml-jsx/cli": "0.3.5",
     "@aml-jsx/sdk": "0.12.1",
-    "@earendil-works/pi-coding-agent": "1.8.0",
-    "@github/copilot": "1.0.122",
-    "@openai/codex": "0.174.0",
-    "@opencode/cli": "2.5.1",
-    "glm-acp-agent": "1.19.0",
-    "pi-acp": "0.0.35",
+    "@earendil-works/pi-coding-agent": "1.12.0",
+    "@github/copilot": "1.0.129",
+    "@openai/codex": "0.180.0",
+    "@opencode/cli": "2.7.0",
+    "glm-acp-agent": "1.21.1",
+    "pi-acp": "0.0.36",
     "pi-mcp-adapter": "7.0.1"
   },
   "devDependencies": {
@@ -54,6 +54,6 @@
     "ws": "8.23.4"
   },
   "allowScripts": {
-    "@opencode/cli@2.5.1": true
+    "@opencode/cli@2.7.0": true
   }
 }
