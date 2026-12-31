@@ -9,10 +9,10 @@ import { z } from "zod"
 
 import { piAgent } from "../src/index.js"
 
-// Native errors and usage remain an upstream pi-acp 0.0.34 limitation. AML
-// preserves everything the adapter sends without claiming to recover those fields.
+// Native token totals remain unavailable over ACP. pi-acp 0.0.36 now forwards
+// prompt failures as request errors instead of silent end_turn completions.
 it.each(["prompt-error", "assistant-error", "retry-exhausted", "text-only"])(
-  "reproduces Pi %s diagnostics loss and verifies cleanup",
+  "handles Pi %s diagnostics and verifies cleanup",
   async mode => {
     const directory = await mkdtemp(join(tmpdir(), "aml-issue-13-"))
     const log = join(directory, "requests.jsonl")
@@ -56,22 +56,18 @@ it.each(["prompt-error", "assistant-error", "retry-exhausted", "text-only"])(
       expect(outcomes[0]?.status).toBe("rejected")
       if (outcomes[0]?.status !== "rejected") throw new Error("Expected the fixture to fail")
       expect(outcomes[0].reason.message).toContain('Agent "pi" [name: "failing-lane"]')
-      expect(outcomes[0].reason.cause.message).toBe("ACP Agent did not submit a valid result through aml_submit_result")
       expect(outcomes[0].reason.cause).toBeInstanceOf(AcpAgentError)
       expect(outcomes[0].reason.cause.sessionId).toMatch(/^fixture-/)
-      expect(outcomes[0].reason.cause.attempts).toHaveLength(2)
 
-      // pi-acp 0.0.34 reports the original native rejection and the repair as
-      // successful end_turn completions, discarding the native error marker.
       const completions = events.filter(event => event.name === "acp.session.prompt.completed")
-      expect(completions).toHaveLength(3)
-      expect(completions.every(event => event.attributes.stopReason === "end_turn")).toBe(true)
-      expect(completions.every(event => event.attributes.usage === undefined)).toBe(true)
-      expect(JSON.stringify(events)).not.toContain("ISSUE_13_NATIVE_PROVIDER_FAILURE")
-      if (mode === "retry-exhausted") {
-        expect(JSON.stringify(events)).toContain("Retry finished, resuming.")
-      }
-      if (mode === "text-only") {
+      const isTextOnly = mode === "text-only"
+      if (isTextOnly) {
+        expect(outcomes[0].reason.cause.message).toBe(
+          "ACP Agent did not submit a valid result through aml_submit_result"
+        )
+        expect(outcomes[0].reason.cause.attempts).toHaveLength(2)
+        // A normal end_turn without a submission gets one repair prompt.
+        expect(completions).toHaveLength(3)
         expect(
           events.some(
             event => event.name === "acp.session.update" && String(event.attributes.update).includes("completed work")
@@ -82,14 +78,27 @@ it.each(["prompt-error", "assistant-error", "retry-exhausted", "text-only"])(
           { text: '{"proof":"completed work"}', stopReason: "end_turn" },
         ])
         expect(JSON.stringify(metadataEvents)).not.toContain("completed work")
+      } else {
+        const expectedMessages: Record<string, string> = {
+          "assistant-error": "Internal error: ISSUE_13_NATIVE_PROVIDER_FAILURE",
+          "prompt-error": "Internal error: pi prompt failed: ISSUE_13_NATIVE_PROVIDER_FAILURE",
+          "retry-exhausted": "Internal error: ISSUE_13_NATIVE_PROVIDER_FAILURE (after 3 retries)",
+        }
+        expect(outcomes[0].reason.cause.message).toBe(expectedMessages[mode])
+        expect(outcomes[0].reason.cause.cause.message).toContain("ISSUE_13_NATIVE_PROVIDER_FAILURE")
+        // Protocol errors must not trigger the structured-output repair turn.
+        expect(outcomes[0].reason.cause.attempts).toHaveLength(1)
+        expect(completions).toHaveLength(1)
       }
+      expect(completions.every(event => event.attributes.stopReason === "end_turn")).toBe(true)
+      expect(completions.every(event => event.attributes.usage === undefined)).toBe(true)
 
       const requests = (await readFile(log, "utf8"))
         .trim()
         .split("\n")
         .map(line => JSON.parse(line) as { pid: number; home: string; prompt: string })
-      expect(requests).toHaveLength(3)
-      for (const request of requests.slice(0, 2)) {
+      expect(requests).toHaveLength(isTextOnly ? 3 : 2)
+      for (const request of requests.slice(0, isTextOnly ? 2 : 1)) {
         expect(request.prompt).toContain('Call the mcp tool with server "aml" and tool "aml_submit_result".')
         expect(request.prompt).toContain("If the Tool returns an error, correct the result and retry.")
       }

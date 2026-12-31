@@ -55,7 +55,7 @@ liveTest(
     const workspace = await mkdtemp(path.join(os.tmpdir(), "aml-codex-acp-"))
     const provider = codexAgent({
       apiKey: requiredCodexApiKey(),
-      args: ["-y", "@agentclientprotocol/codex-acp@2.13.0"],
+      args: ["-y", "@agentclientprotocol/codex-acp@2.18.0"],
       command: "npx",
       ...(process.env.AML_CODEX_MODEL === undefined ? {} : { model: process.env.AML_CODEX_MODEL }),
       workingDirectory: workspace,
